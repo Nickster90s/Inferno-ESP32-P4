@@ -84,6 +84,11 @@ void jb_set_gain_db(int db);
 int  jb_get_gain_db(void);
 void jb_set_mute(bool on);
 bool jb_get_mute(void);
-uint32_t jb_take_isr_max_us(void);       // longest TX interrupt since last call
+uint32_t jb_take_isr_max_us(void);
+// Measured once at start (audio_out.c): frames the DMA holds ahead of the pins.
+void     jb_mark_enable(int64_t t0, int64_t t1);   // around i2s_channel_enable
+int32_t  jb_dma_depth_frames(void);
+uint32_t jb_first_eof_us(void);
+uint32_t jb_enable_us(void);       // longest TX interrupt since last call
 
 #endif // JITTERBUF_H

@@ -33,6 +33,20 @@ static bool     s_anchored;
 static uint64_t s_rx_head;
 static jb_stats_t s_st;
 static uint32_t s_isr_max_us;
+static int64_t  s_t_enable, s_t_enable_end, s_t_first;   // around i2s_channel_enable, first TX interrupt
+
+void jb_mark_enable(int64_t t0, int64_t t1) { s_t_enable = t0; s_t_enable_end = t1; }
+uint32_t jb_enable_us(void) { return (uint32_t)(s_t_enable_end - s_t_enable); }
+uint32_t jb_first_eof_us(void) { return s_t_first ? (uint32_t)(s_t_first - s_t_enable) : 0; }
+
+// Frames between the memory the DMA has read and the DAC pins, from the first
+// EOF: descriptor 0 is fully pushed out once F - depth frames have played.
+int32_t jb_dma_depth_frames(void)
+{
+    if (!s_t_enable || !s_t_first) return -99;
+    const int64_t played = (s_t_first - s_t_enable) * (int64_t)rate_hz() / 1000000;
+    return (int32_t)s_F - (int32_t)played;
+}
 
 // ---------------------------------------------------------------------------
 // OUTPUT GAIN. The PCM1690 is already at 0 dB (its attenuators only cut), and
@@ -129,6 +143,7 @@ void IRAM_ATTR jb_isr_sent(void *buf)
         s_next_k = (k + 1) % s_nbufs;
     }
     s_t_isr = t;
+    if (!s_t_first && s_t_enable) s_t_first = t;
 
     // Underrun: the descriptor just played held frames nobody wrote.
     if (s_anchored) {

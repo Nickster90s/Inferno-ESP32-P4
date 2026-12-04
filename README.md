@@ -753,6 +753,19 @@ torn PTP read caught, 227 KB internal heap free. (The 62 662 late packets
 on 1.0.2 before it came from a flow from the FPGA transmitter, whose
 timestamps run behind PTP -- not from the receiver.)
 
+### DMA depth measured (v1.1.2, 2026-12-04)
+
+`AP_DMA_AHEAD_FRAMES` / `AP_I2S_FIFO_FRAMES` were estimates, 16 + 8 frames.
+Measured on this board under the AVB firmware (`../esp32p4-avb-rx`, same
+I2S/DMA setup): the first descriptor's EOF comes 326-348 us after the
+channel starts, i.e. after 31-33 of its 32 frames have PLAYED, so there are
+0-1 frames between the memory the DMA reads and the pins. Now 3 + 0. Three
+effects: the minimum latency drops from 0.75 to 0.53 ms (96 kHz); packets
+that arrive in the last 0.22 ms are no longer dropped as late; and the DAC no
+longer plays ~8 frames (~80 us) ahead of the PTP timeline. Telemetry
+`dma_depth_measured` repeats the measurement at every boot (expect -1..+1).
+Not yet run under AoIP.
+
 ### Audio decoded in the EMAC receive task
 
 `eth_ts.c` already sees every frame in IDF's `emac_rx` task (that is how PTP

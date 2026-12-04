@@ -245,8 +245,19 @@
 // Both are estimates to be tightened on the bench: pkt_late with audio clean
 // says AHEAD is too large; a click with pkt_late = 0 says too small.
 // Their sum, plus the arrival margin, is the minimum latency (rate.c).
-#define AP_DMA_AHEAD_FRAMES 16
-#define AP_I2S_FIFO_FRAMES  8
+//
+// MEASURED 2026-12-04 (on the AVB build of this board, same I2S/DMA setup;
+// ../esp32p4-avb-rx): the first descriptor's EOF comes 326-348 us after the
+// channel starts (enable takes 22 us) -- 31-33 of its 32 frames already
+// PLAYED -- so between the memory the DMA has read and the pins there are
+// 0-1 frames. 16 + 8 were 23 frames too many: packets that could still have
+// played were dropped as late, the minimum latency carried 0.24 ms for
+// nothing, and the DAC played ~8 frames EARLY (it assumed 8 frames of FIFO in
+// front of the pins). Telemetry "dma_depth_measured" repeats the measurement
+// at every boot (expected -1..+1). 3 = the measured 1 + 2 for the TX
+// interrupt's latency in dma_pos_now().
+#define AP_DMA_AHEAD_FRAMES 3
+#define AP_I2S_FIFO_FRAMES  0
 
 // Clock rates that result, for reference when you put a scope on it:
 //

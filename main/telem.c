@@ -203,7 +203,9 @@ static int build_stats(char *out, size_t cap)
         }
     }
     if ((size_t)n < cap)
-        n += snprintf(out + n, cap - n, "dma_isr_max_us=%u\n", (unsigned)jb_take_isr_max_us());
+        n += snprintf(out + n, cap - n, "dma_isr_max_us=%u\ndma_depth_measured=%d\ndma_first_eof_us=%u\ndma_enable_us=%u\n",
+                      (unsigned)jb_take_isr_max_us(), (int)jb_dma_depth_frames(),
+                      (unsigned)jb_first_eof_us(), (unsigned)jb_enable_us());
     if ((size_t)n < cap)
         n += snprintf(out + n, cap - n,
             "eth_ptp_torn_reads=%u\neth_net_in_dropped=%u\neth_net_in_max_us=%u\n"
