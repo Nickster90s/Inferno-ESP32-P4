@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/queue.h"
 #include "esp_mac.h"
 #include "soc/soc_caps.h"
 #if SOC_EMAC_IEEE1588V2_SUPPORTED
@@ -89,6 +90,7 @@ uint32_t eth_ts_rx_frames(void) { return s_rx_frames; }
 // per-frame work plus anything else core 0 does), in microseconds.
 static volatile uint64_t s_hook_us, s_between_us;
 static int64_t s_hook_end;
+static uint32_t s_peeked;                   // audio frames taken in place (zero-copy)
 void eth_ts_hook_times(uint64_t *hook_us, uint64_t *between_us)
 { *hook_us = s_hook_us; *between_us = s_between_us; }
 static uint32_t s_rx_kicks, s_rx_restarts, s_phy_resets;
@@ -121,6 +123,71 @@ static inline bool is_audio_frame(const uint8_t *f, uint32_t len, uint16_t lo, u
     *plen    = ulen - 8;
     return true;
 }
+
+// ZERO-COPY AUDIO (components/esp_eth, "N-Series USB16 PATCH"; ported from
+// USB16, v1.1.0). The driver shows us each frame in its DMA buffer before its
+// own receive path (malloc, 1600-byte cache invalidate, copy, free: ~25 us of
+// the ~40 us a frame cost). An audio frame is copied once into cached memory
+// and decoded there; the descriptor goes straight back to the DMA. Anything
+// else -- PTP (it needs the timestamp the stock path extracts), lwIP traffic,
+// a frame the callback declines -- is left to the stock path untouched.
+extern bool (*g_emac_rx_peek_cb)(const uint8_t *frame, uint32_t len);
+
+static bool audio_peek(const uint8_t *frame, uint32_t len)
+{
+    if (!s_audio_cb) return false;
+    if (len < 14 + 20 + 8 || len > 1600) return false;
+    // `frame` is the NON-CACHED view: every byte read is a bus access, so look
+    // at the headers with one small copy, then bring the frame over in one
+    // word-wise copy and decode that (decoding in place cost 7 us more, USB16).
+    uint32_t hdr[11];                                   // 44 bytes: Ethernet + IPv4 + UDP
+    memcpy(hdr, frame, sizeof(hdr));
+    const uint8_t *h8 = (const uint8_t *)hdr;
+    if (h8[12] != 0x08 || h8[13] != 0x00 || h8[14] != 0x45 || h8[23] != 17) return false;
+    if ((uint16_t)(dw_rd16(h8 + 36) - AOIP_RX_AUDIO_PORT) >= AP_MAX_FLOWS) return false;
+    static uint8_t s_copy[1600] __attribute__((aligned(8)));   // emac_rx is the only caller
+    memcpy(s_copy, frame, (len + 3) & ~3u);
+    uint32_t sip; uint16_t sp, dp; const uint8_t *pl; uint32_t pn;
+    if (!is_audio_frame(s_copy, len, AOIP_RX_AUDIO_PORT, AP_MAX_FLOWS, &sip, &sp, &dp, &pl, &pn))
+        return false;
+    int64_t t_in = esp_timer_get_time();
+    if (s_hook_end && t_in - s_hook_end < 2000) s_between_us += (uint64_t)(t_in - s_hook_end);
+    if (!s_audio_cb(sip, sp, dp, pl, pn)) return false;
+    s_rx_frames++;                                      // the RX watchdog counts these too
+    s_peeked++;
+    s_hook_end = esp_timer_get_time();
+    s_hook_us += (uint64_t)(s_hook_end - t_in);
+    return true;
+}
+
+// NOT esp_netif_receive() FROM emac_rx (USB16, v1.1.0). It allocates a pbuf,
+// and lwIP guards its pools with one mutex shared with every socket user
+// (SYS_ARCH_PROTECT). When a control task on core 1 held it, emac_rx -- the
+// task that must never wait -- blocked until the holder got to run; audio
+// frames queued behind it arrived late (USB16: 0.5 ms late, 2 events per
+// 5-10 minutes, always whole seconds apart: other devices' once-a-second
+// multicasts were the trigger). Non-audio frames go to a lower task instead;
+// a queue only takes a spinlock.
+typedef struct { uint8_t *buf; uint32_t len; } net_in_t;
+static QueueHandle_t s_net_in_q;
+static uint32_t s_net_in_dropped, s_net_in_max_us;
+
+static void net_in_task(void *arg)
+{
+    (void)arg;
+    net_in_t m;
+    for (;;) {
+        if (xQueueReceive(s_net_in_q, &m, portMAX_DELAY) != pdTRUE) continue;
+        const int64_t t0 = esp_timer_get_time();
+        esp_netif_receive(s_netif, m.buf, m.len, NULL);     // takes ownership of the buffer
+        const uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
+        if (dt > s_net_in_max_us) s_net_in_max_us = dt;
+    }
+}
+
+uint32_t eth_ts_net_in_dropped(void) { return s_net_in_dropped; }
+uint32_t eth_ts_net_in_take_max_us(void) { const uint32_t v = s_net_in_max_us; s_net_in_max_us = 0; return v; }
+uint32_t eth_ts_rx_peeked(void) { return s_peeked; }
 
 static esp_err_t stack_input_inner(uint8_t *buffer, uint32_t length, void *priv, void *info);
 
@@ -159,7 +226,10 @@ static esp_err_t stack_input_inner(uint8_t *buffer, uint32_t length, void *priv,
         // Fall through: lwIP is welcome to it too. Nothing there listens on
         // 319/320, so this costs one socket lookup and keeps the path simple.
     }
-    return esp_netif_receive((esp_netif_t *)priv, buffer, length, NULL);
+    (void)priv;
+    const net_in_t m = { buffer, length };
+    if (xQueueSend(s_net_in_q, &m, 0) != pdTRUE) { free(buffer); s_net_in_dropped++; }
+    return ESP_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +274,25 @@ static void eth_event_handler(void *arg, esp_event_base_t base, int32_t id, void
 static void rx_hold_not_flush(void)
 {
     EMAC_DMA.dmaoperation_mode.dis_flush_recv_frames = 1;
+
+    // TRANSMIT: BUFFER THE WHOLE FRAME BEFORE SENDING IT (USB16, v1.1.0).
+    // IDF starts a frame onto the wire once 64 bytes are in the transmit FIFO
+    // and counts on the DMA delivering the rest in time. Receive and transmit
+    // DMA share the bus; with ~24 000 frames/s arriving USB16's transmit side
+    // came up short mid-frame, frames were cut off and 17 % of sends were
+    // refused. Here the transmits are keepalives and Delay_Reqs, but they go
+    // out under the same receive load (a Prodigy at 96 kHz: 12 000 frames/s
+    // per flow), and a lost keepalive is a dropped flow.
+    EMAC_DMA.dmaoperation_mode.tx_thresh_ctrl = 3;      // 256 bytes
+    EMAC_DMA.dmaoperation_mode.tx_str_fwd = 1;
+
+    // RECEIVE INTERRUPT WATCHDOG (USB16): only every 8th descriptor interrupts
+    // on completion (components/esp_eth); the others raise the receive
+    // interrupt after this long, so emac_rx wakes once per batch instead of
+    // once per frame. Units of 256 system-clock cycles, 44 = ~62 us. PTP is
+    // unaffected (the timestamp is in the descriptor); audio sees at most
+    // that much more delay, against a latency of 0.75 ms or more.
+    EMAC_DMA.dmarintwdtimer.val = 44;
 }
 
 esp_err_t eth_ts_init(void)
@@ -217,6 +306,12 @@ esp_err_t eth_ts_init(void)
     // dead for good while TX (heartbeats) carried on. It only copies frames
     // out; running it first costs nothing.
     mac_cfg.rx_task_prio = 24;
+    // PINNED (USB16, v1.1.0). Without this flag the receive task may run on
+    // either core, and at priority 24 it displaces whatever runs on core 1.
+    // The driver pins to the creating core; eth_ts_init() runs in app_main,
+    // on core 0 -- the audio core. (Never core 1: 3-6 ms I2S stalls, see
+    // app_config.h.)
+    mac_cfg.flags |= ETH_MAC_FLAG_PIN_TO_CORE;
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
     phy_cfg.phy_addr    = AP_ETH_PHY_ADDR;
     phy_cfg.reset_gpio_num = AP_PIN_ETH_PHY_RST;
@@ -312,6 +407,8 @@ esp_err_t eth_ts_init(void)
     s_netif = esp_netif_new(&netif_cfg);
     ESP_ERROR_CHECK(esp_netif_attach(s_netif, esp_eth_new_netif_glue(s_eth)));
 
+    s_net_in_q = xQueueCreate(64, sizeof(net_in_t));
+    xTaskCreatePinnedToCore(net_in_task, "net_in", 4096, NULL, AP_PRIO_NET_IN, NULL, AP_CORE_AUDIO);
     // Take over the input path so PTP frames can be seen with their timestamps.
     ESP_ERROR_CHECK(esp_eth_update_input_path_info(s_eth, stack_input_info, s_netif));
 
@@ -521,19 +618,34 @@ bool eth_ts_link_up(void)    { return s_link_up; }
 const uint8_t *eth_ts_mac(void) { return s_our_mac; }
 esp_netif_t *eth_ts_netif(void) { return s_netif; }
 void eth_ts_register_ptp_cb(eth_ts_ptp_cb_t cb) { s_ptp_cb = cb; }
-void eth_ts_register_audio_cb(eth_ts_audio_cb_t cb) { s_audio_cb = cb; }
+void eth_ts_register_audio_cb(eth_ts_audio_cb_t cb) { s_audio_cb = cb; g_emac_rx_peek_cb = audio_peek; }
 
 // ---------------------------------------------------------------------------
 // PTP clock
 // ---------------------------------------------------------------------------
 
+// THE MAC'S PTP TIME IS TWO REGISTERS, READ ONE AFTER THE OTHER (USB16,
+// v1.1.0). A read that straddles the second boundary comes back exactly one
+// second early. USB16 saw it once per 1-2 minutes at 4000 reads/s. Here it
+// would hit mclk_tick (10/s: the playout error reads -1 s, the pointer is
+// stepped away and back, two clicks) and eth_ts_step_time (the clock set a
+// second wrong: a lock loss). Read until two readings agree.
+uint32_t g_eth_ts_torn_reads;
+
 esp_err_t eth_ts_get_time(eth_ts_time_t *t)
 {
-    eth_mac_time_t mt;
-    esp_err_t err = esp_eth_ioctl(s_eth, ETH_MAC_ESP_CMD_G_PTP_TIME, &mt);
+    eth_mac_time_t a, b;
+    esp_err_t err = esp_eth_ioctl(s_eth, ETH_MAC_ESP_CMD_G_PTP_TIME, &a);
     if (err != ESP_OK) return err;
-    t->seconds     = mt.seconds;
-    t->nanoseconds = mt.nanoseconds;
+    for (int tries = 0; ; tries++) {
+        err = esp_eth_ioctl(s_eth, ETH_MAC_ESP_CMD_G_PTP_TIME, &b);
+        if (err != ESP_OK) return err;
+        if ((b.seconds == a.seconds && b.nanoseconds >= a.nanoseconds) || tries == 3) break;
+        g_eth_ts_torn_reads++;
+        a = b;
+    }
+    t->seconds     = b.seconds;
+    t->nanoseconds = b.nanoseconds;
     return ESP_OK;
 }
 

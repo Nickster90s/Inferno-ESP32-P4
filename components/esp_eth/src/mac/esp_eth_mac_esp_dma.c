@@ -39,6 +39,10 @@
 #define DMA_CACHE_INVALIDATE(addr, size)
 #endif
 
+/* N-Series USB16 PATCH: the L2MEM non-cached view of a descriptor or buffer. */
+#include "hal/cache_ll.h"
+#define EMAC_NC(p) ((__typeof__(p))CACHE_LL_L2MEM_NON_CACHE_ADDR(p))
+
 static const char *TAG = "esp.emac.dma";
 
 struct emac_esp_dma_t {
@@ -72,8 +76,14 @@ void emac_esp_dma_reset(emac_esp_dma_handle_t emac_esp_dma)
         /* Set Buffer1 size and Second Address Chained bit */
         emac_esp_dma->rx_desc[i].RDES1.SecondAddressChained = 1;
         emac_esp_dma->rx_desc[i].RDES1.ReceiveBuffer1Size = CONFIG_ETH_DMA_BUFFER_SIZE;
-        /* Enable Ethernet DMA Rx Descriptor interrupt */
-        emac_esp_dma->rx_desc[i].RDES1.DisableInterruptOnComplete = 0;
+        /* N-Series USB16 PATCH: receive interrupt coalescing. Only every 8th
+         * descriptor interrupts on completion; the others rely on the receive
+         * interrupt watchdog (dmarintwdtimer, set in main/eth_ts.c), so the rx
+         * task is woken about once per watchdog period and drains a batch,
+         * instead of once per frame (24 000 wakes/s at 16 ch / 96 kHz). */
+        /* 7 of 8, not all: with every descriptor on the watchdog the CPU load was
+         * the same (39 %) and packets reached the ring later (max 0.55 ms vs 0.46). */
+        emac_esp_dma->rx_desc[i].RDES1.DisableInterruptOnComplete = ((i & 7) != 7);
         /* point to the buffer */
         emac_esp_dma->rx_desc[i].Buffer1Addr = (uint32_t)(emac_esp_dma->rx_buf[i]);
         /* point to next descriptor */
@@ -127,6 +137,44 @@ void emac_esp_dma_ts_enable(emac_esp_dma_handle_t emac_esp_dma, bool enable)
     }
 }
 
+/* N-Series USB16 PATCH: transmit timestamp, collected outside the mutex. */
+#include "esp_timer.h"
+static emac_hal_context_t *s_ts_hal;
+static eth_dma_tx_descriptor_t *volatile s_ts_desc;
+
+void emac_esp_dma_tx_ts_collect(eth_mac_time_t *ts)
+{
+#if SOC_EMAC_IEEE1588V2_SUPPORTED
+    eth_dma_tx_descriptor_t *d = s_ts_desc;
+    s_ts_desc = NULL;
+    if (!d || !ts) {
+        return;
+    }
+    const eth_dma_tx_descriptor_t *n = EMAC_NC(d);
+    const int64_t t0 = esp_timer_get_time();
+    for (;;) {
+        /* A local copy: the HAL helper clears the status bit, and the real
+         * descriptor may already belong to another sender. If it was reused
+         * (audio frames carry no timestamp request) no stamp is found and the
+         * caller sees 0/0, which it already treats as a failed send. */
+        eth_dma_tx_descriptor_t t;
+        t.TDES0.Value = n->TDES0.Value;
+        if (t.TDES0.Own == EMAC_LL_DMADESC_OWNER_CPU) {
+            t.TimeStampLow = n->TimeStampLow;
+            t.TimeStampHigh = n->TimeStampHigh;
+            if (emac_hal_get_txdesc_timestamp(s_ts_hal, &t, &ts->seconds, &ts->nanoseconds) != ESP_OK) {
+                ts->seconds = 0;
+                ts->nanoseconds = 0;
+            }
+            return;
+        }
+        if (esp_timer_get_time() - t0 > 1000) {
+            return;
+        }
+    }
+#endif
+}
+
 uint32_t emac_esp_dma_transmit_frame(emac_esp_dma_handle_t emac_esp_dma, uint8_t *buf, uint32_t length)
 {
     /* Get the number of Tx buffers to use for the frame */
@@ -142,6 +190,34 @@ uint32_t emac_esp_dma_transmit_frame(emac_esp_dma_handle_t emac_esp_dma, uint8_t
     }
     if (bufcount > CONFIG_ETH_DMA_TX_BUFFER_NUM) {
         goto err;
+    }
+
+    /* N-Series USB16 PATCH: a frame that fits one buffer (every frame here:
+     * the buffers are 1600 bytes) is written through the non-cached view. The
+     * stock loop below costs three cache syncs per frame -- one of them over
+     * the whole 1600-byte buffer -- which measured 17 us a frame; audio
+     * transmit is 24 000 frames/s. Safe beside the cached paths (the
+     * timestamping transmit_frame_ext, receive) for the reason given at
+     * emac_esp_dma_try_peek: they invalidate before every read. */
+    if (bufcount == 1) {
+        eth_dma_tx_descriptor_t *d = EMAC_NC(emac_esp_dma->tx_desc);
+        eth_dma_tx_descriptor_t t;
+        t.TDES0.Value = d->TDES0.Value;
+        if (t.TDES0.Own != EMAC_LL_DMADESC_OWNER_CPU) {
+            goto err;
+        }
+        t.TDES0.Value &= ~(EMAC_TDES0_FS_CTRL_FLAGS_MASK | EMAC_TDES0_LS_CTRL_FLAGS_MASK);
+        t.TDES0.FirstSegment = 1;
+        t.TDES0.LastSegment = 1;
+        /* no timestamp request: only the PTP path (transmit_frame_ext) wants one */
+        t.TDES0.Value |= emac_esp_dma->tx_desc_flags & ~EMAC_HAL_TDES0_TX_TS_ENABLE & (EMAC_TDES0_FS_CTRL_FLAGS_MASK | EMAC_TDES0_LS_CTRL_FLAGS_MASK);
+        d->TDES1.TransmitBuffer1Size = length;
+        memcpy(EMAC_NC((uint8_t *)d->Buffer1Addr), buf, length);
+        t.TDES0.Own = EMAC_LL_DMADESC_OWNER_DMA;
+        d->TDES0.Value = t.TDES0.Value;          /* last: hands the frame to the DMA */
+        emac_esp_dma->tx_desc = (eth_dma_tx_descriptor_t *)(d->Buffer2NextDescAddr);
+        emac_hal_transmit_poll_demand(&emac_esp_dma->hal);
+        return length;
     }
 
     eth_dma_tx_descriptor_t *desc_iter = emac_esp_dma->tx_desc;
@@ -291,18 +367,16 @@ uint32_t emac_esp_dma_transmit_frame_ext(emac_esp_dma_handle_t emac_esp_dma, ema
     emac_hal_transmit_poll_demand(&emac_esp_dma->hal);
 
 #if SOC_EMAC_IEEE1588V2_SUPPORTED
+    /* N-Series USB16 PATCH: do NOT wait for the timestamp here. The caller
+     * holds the transmit mutex, and the stock loop (up to 50 cache syncs, the
+     * frame queued behind audio) held it 0.1-0.9 ms: every audio send behind
+     * it was late and then left in a burst. The timestamp is collected by
+     * emac_esp_dma_tx_ts_collect() after the mutex is released. */
     if (ts != NULL) {
-        uint32_t timeout = 0;
-        do {
-            timeout++;
-            DMA_CACHE_INVALIDATE(desc_last, EMAC_HAL_DMA_DESC_SIZE);
-        } while (emac_hal_get_txdesc_timestamp(&emac_esp_dma->hal, desc_last, &ts->seconds, &ts->nanoseconds) == ESP_ERR_INVALID_STATE &&
-                 timeout < PTP_TX_TIMESTAMP_TO);
-        if (timeout >= PTP_TX_TIMESTAMP_TO) {
-            /* zeros indicate invalid time stamp since it is not possible to ever get "zero time" under normal conditions */
-            ts->seconds = 0;
-            ts->nanoseconds = 0;
-        }
+        ts->seconds = 0;
+        ts->nanoseconds = 0;
+        s_ts_hal = &emac_esp_dma->hal;
+        s_ts_desc = desc_last;
     }
 #endif
 
@@ -375,6 +449,62 @@ void emac_esp_dma_get_remain_frames(emac_esp_dma_handle_t emac_esp_dma, uint32_t
         DMA_CACHE_INVALIDATE(desc_iter, EMAC_HAL_DMA_DESC_SIZE);
     }
     *free_descs = CONFIG_ETH_DMA_RX_BUFFER_NUM - used_descs;
+}
+
+/* N-Series USB16 PATCH: zero-copy receive for frames the application consumes
+ * on the spot (audio). The stock path costs a malloc, a 1600-byte cache
+ * invalidate, a memcpy and a free per frame -- ~25 us, which at 24000 audio
+ * packets/s (16 channels at 96 kHz) is the whole of a core. Here the callback
+ * is shown the frame where the DMA put it; if it takes it, the descriptor goes
+ * straight back to the DMA. Single-descriptor, error-free frames only; anything
+ * else, or a frame the callback declines, takes the stock path untouched. */
+bool (*g_emac_rx_peek_cb)(const uint8_t *frame, uint32_t len);
+
+#include "esp_timer.h"
+
+/* Descriptor and frame are read through the L2MEM NON-CACHED alias: each
+ * esp_cache_msync() measured 4.6 us here, and the cached version of this
+ * function needed four of them per frame (17 us of 30). The stock path keeps
+ * its cached accesses; that is safe side by side because it invalidates before
+ * every read and writes back after every write, so the cache never holds a
+ * dirty or trusted-stale copy of a descriptor. */
+
+bool emac_esp_dma_try_peek(emac_esp_dma_handle_t emac_esp_dma)
+{
+    bool (*cb)(const uint8_t *, uint32_t) = g_emac_rx_peek_cb;
+    if (!cb) {
+        return false;
+    }
+    eth_dma_rx_descriptor_t *d = EMAC_NC(emac_esp_dma->rx_desc);
+    if (d->RDES0.Own != EMAC_LL_DMADESC_OWNER_CPU || !d->RDES0.FirstDescriptor ||
+            !d->RDES0.LastDescriptor || d->RDES0.ErrSummary) {
+        return false;
+    }
+    uint32_t len = d->RDES0.FrameLength;
+    if (len < 64 || len > CONFIG_ETH_DMA_BUFFER_SIZE) {
+        return false;
+    }
+    len -= ETH_CRC_LENGTH;
+    /* The callback gets the NON-CACHED view too and must copy what it wants.
+     * Do NOT "optimise" this with cache_hal_invalidate_addr() on the cached
+     * address: the cache sync registers are shared between the cores and only
+     * esp_cache_msync() holds the lock. Tried 2026-12-01 -- it raced the
+     * transmit path's writeback on the other core and receive died within
+     * seconds of two flows starting. */
+    if (!cb(EMAC_NC((const uint8_t *)d->Buffer1Addr), len)) {
+        return false;
+    }
+    d->RDES0.Own = EMAC_LL_DMADESC_OWNER_DMA;
+    emac_esp_dma->rx_desc = (eth_dma_rx_descriptor_t *)(d->Buffer2NextDescAddr);
+    emac_hal_receive_poll_demand(&emac_esp_dma->hal);
+    return true;
+}
+
+/* After a peeked frame: is another one waiting? Frames never span descriptors
+ * here (1600-byte buffers), so "the next descriptor is ours" is the answer. */
+bool emac_esp_dma_peek_more(emac_esp_dma_handle_t emac_esp_dma)
+{
+    return EMAC_NC(emac_esp_dma->rx_desc)->RDES0.Own == EMAC_LL_DMADESC_OWNER_CPU;
 }
 
 uint8_t *emac_esp_dma_alloc_recv_buf(emac_esp_dma_handle_t emac_esp_dma, uint32_t *size)

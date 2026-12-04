@@ -37,7 +37,11 @@ CONFIG_ETH_DMA_BUFFER_SIZE=1600
 # then hangs the MTL RX FIFO read controller in "reading frame status /
 # timestamp" with the FIFO full (EMACDEBUG 0x340) -- receive dead, and no EMAC
 # or PHY restart clears it (eth_ts.c reboots on that signature). 64 = ~21 ms.
-CONFIG_ETH_DMA_RX_BUFFER_NUM=64
+# v1.1.0: THE 64 ABOVE WAS NEVER IN EFFECT. IDF's Kconfig range is 3..30 and
+# an out-of-range value is silently replaced by the default (20); found on
+# USB16. components/esp_eth now allows up to 128. 32 (~2.6 ms of a 96 kHz
+# Prodigy flow, 51 KB) rather than 64: no PSRAM here, internal RAM is the limit.
+CONFIG_ETH_DMA_RX_BUFFER_NUM=32
 CONFIG_ETH_DMA_TX_BUFFER_NUM=10
 # TRANSMIT MUTEX -- REQUIRED. The PTP task (core 0) sends Delay_Req through
 # esp_eth_transmit_ctrl_vargs() to get a hardware TX timestamp, while lwIP

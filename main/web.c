@@ -252,9 +252,13 @@ static esp_err_t update_post(httpd_req_t *req)
                 (head + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
             const esp_image_header_t *h = (const esp_image_header_t *)head;
             unsigned rev = efuse_hal_chip_revision();
+            // Either DAC8 firmware: the AoIP one (aoip-rx-8ch) or the AVB/Milan
+            // one (avb-rx-8ch, ../esp32p4-avb-rx). Same board, same partition
+            // table, same signing key: a DAC8 switches network by web upload,
+            // and "Go back" returns to the other one.
             if (head[0] != ESP_IMAGE_HEADER_MAGIC || d->magic_word != ESP_APP_DESC_MAGIC_WORD ||
-                strncmp(d->project_name, esp_app_get_description()->project_name,
-                        sizeof(d->project_name)) != 0)
+                (strncmp(d->project_name, "aoip-rx-8ch", sizeof(d->project_name)) != 0 &&
+                 strncmp(d->project_name, "avb-rx-8ch", sizeof(d->project_name)) != 0))
                 err = "not a DAC8 firmware file";
             else if (rev < h->min_chip_rev_full || rev > h->max_chip_rev_full)
                 err = "firmware is for another chip revision";

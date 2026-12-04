@@ -720,6 +720,39 @@ After the patch, 30 minutes: 0 stalls, 0 flow drops, 0 late packets, 0 lock
 losses, longest keepalive gap 111 ms, PTP offset within ±1.2 µs (rms 0.33 µs).
 `free_descs` is only used by IDF's soft flow control, which is off.
 
+### Ported from USB16 (v1.1.0, 2026-12-04)
+
+The 16-channel USB bridge (`../esp32p4-aoip-usb16`, same chip and driver)
+paid for these; its `CLAUDE.md` has the measurements.
+
+- **Zero-copy receive.** `components/esp_eth` is now USB16's copy (marked
+  `N-Series USB16 PATCH`): the driver shows each frame in its DMA buffer
+  through the non-cached alias; `eth_ts.c` `audio_peek()` copies an audio
+  frame once into cached memory and decodes it, and the descriptor goes back
+  to the DMA without malloc, cache sync or free. Receive interrupts are
+  coalesced (7 of 8 descriptors, watchdog ~62 us).
+- **`emac_rx` never calls lwIP.** Non-audio frames go through a queue to the
+  `net_in` task (core 0, priority 19). `esp_netif_receive()` takes lwIP's
+  pool mutex; a control task holding it made emac_rx wait and audio arrive late.
+- **`emac_rx` pinned to core 0** (`ETH_MAC_FLAG_PIN_TO_CORE`).
+- **32 RX descriptors.** The "64" in `sdkconfig.defaults` was silently 20:
+  IDF's Kconfig range is 3..30. The copied driver allows up to 128.
+- **Transmit store-and-forward** (threshold 256): IDF's cut-through start
+  cut frames under heavy receive load on USB16.
+- **PTP time read twice.** The seconds and nanoseconds registers are read
+  separately; a read across the second boundary was one second early. In
+  `mclk_tick` that is a playout step out and back (two clicks), in
+  `eth_ts_step_time` a clock set a second wrong. Counted as
+  `eth_ptp_torn_reads`.
+- New telemetry: `eth_ptp_torn_reads`, `eth_net_in_dropped`,
+  `eth_net_in_max_us`, `eth_rx_peeked`, `heap_int_free`, `heap_int_min`.
+
+First run (DAC8-2, v3 chip, 2 flows, 15 000 packets/s, 5 minutes after the
+start-up): 0 late, 0 playout steps, 99.999 % of audio frames zero-copy, one
+torn PTP read caught, 227 KB internal heap free. (The 62 662 late packets
+on 1.0.2 before it came from a flow from the FPGA transmitter, whose
+timestamps run behind PTP -- not from the receiver.)
+
 ### Audio decoded in the EMAC receive task
 
 `eth_ts.c` already sees every frame in IDF's `emac_rx` task (that is how PTP

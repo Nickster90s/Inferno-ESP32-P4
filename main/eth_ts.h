@@ -65,6 +65,13 @@ uint32_t eth_ts_phy_resets(void);
 // RX DMA state now, and cumulative missed / FIFO-overflow frame counts.
 void eth_ts_mac_dump(void);
 void eth_ts_rx_diag(uint32_t *dma_state_now, uint32_t *missed, uint32_t *fifo_ovf);
+// v1.1.0 diagnostics: non-audio frames dropped because net_in's queue was
+// full; longest esp_netif_receive() since the last take; zero-copy frames;
+// PTP time reads that straddled a second and were taken again.
+uint32_t eth_ts_net_in_dropped(void);
+uint32_t eth_ts_net_in_take_max_us(void);
+uint32_t eth_ts_rx_peeked(void);
+extern uint32_t g_eth_ts_torn_reads;
 bool      eth_ts_link_up(void);
 // Every software restart goes through this, never esp_restart(): see eth_ts.c.
 void      eth_ts_reboot(void);

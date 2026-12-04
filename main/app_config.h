@@ -360,6 +360,9 @@
 #define AP_PRIO_I2S         23
 #define AP_PRIO_RX          22
 #define AP_PRIO_PTP         21
+// net_in (eth_ts.c): hands non-audio frames to lwIP so that emac_rx never
+// waits on lwIP's mutex. Core 0, above tcpip (18), below everything audio.
+#define AP_PRIO_NET_IN      19
 #define AP_PRIO_CONTROL     5
 
 

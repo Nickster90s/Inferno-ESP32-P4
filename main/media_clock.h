@@ -25,6 +25,7 @@ typedef struct {
     int64_t  integral;
     uint32_t anchors;          // re-anchor count
     uint32_t reset_steps;      // error exceeded the band; pointer was stepped
+    uint32_t read_retries;     // now/playout reading preempted and taken again
     uint32_t dma_depth_frames;
     uint32_t latency_frames;
 } mclk_state_t;

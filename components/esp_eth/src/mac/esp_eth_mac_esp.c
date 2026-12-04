@@ -5,6 +5,7 @@
  */
 #include <string.h>
 #include <stdlib.h>
+#include "esp_timer.h"
 #include <sys/cdefs.h>
 #include <stdarg.h>
 #include <inttypes.h>
@@ -441,6 +442,9 @@ err:
     return ret;
 }
 
+extern bool emac_esp_dma_try_peek(emac_esp_dma_handle_t emac_esp_dma);
+extern bool emac_esp_dma_peek_more(emac_esp_dma_handle_t emac_esp_dma);
+
 static void emac_esp32_rx_task(void *arg)
 {
     emac_esp32_t *emac = (emac_esp32_t *)arg;
@@ -451,6 +455,18 @@ static void emac_esp32_rx_task(void *arg)
         do {
             /* set max expected frame len */
             uint32_t frame_len = ETH_MAX_PACKET_SIZE;
+            /* N-Series USB16 PATCH: frames the application takes in place */
+            if (emac_esp_dma_try_peek(emac->emac_dma_hndl)) {
+                emac->frames_remain = emac_esp_dma_peek_more(emac->emac_dma_hndl);
+                continue;
+            }
+            /* N-Series USB16 PATCH: nothing waiting? Under a steady stream most
+             * wake-ups are for a frame the previous pass already took, and the
+             * stock path below spends two cache syncs (~10 us) finding that out. */
+            if (!emac_esp_dma_peek_more(emac->emac_dma_hndl)) {
+                emac->frames_remain = 0;
+                continue;
+            }
             buffer = emac_esp_dma_alloc_recv_buf(emac->emac_dma_hndl, &frame_len);
             /* we have memory to receive the frame of maximal size previously defined */
             if (buffer != NULL) {

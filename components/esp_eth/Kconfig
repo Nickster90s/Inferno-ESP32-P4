@@ -91,7 +91,7 @@ menu "Ethernet"
 
         config ETH_DMA_RX_BUFFER_NUM
             int "Amount of Ethernet DMA Rx buffers"
-            range 3 30
+            range 3 128  # USB16 PATCH: IDF caps this at 30
             default 10 if IDF_TARGET_ESP32
             default 20 if IDF_TARGET_ESP32P4 #ESP32P4 has smaller internal Rx FIFO
             help
@@ -100,7 +100,7 @@ menu "Ethernet"
 
         config ETH_DMA_TX_BUFFER_NUM
             int "Amount of Ethernet DMA Tx buffers"
-            range 3 30
+            range 3 128  # USB16 PATCH: IDF caps this at 30
             default 10
             help
                 Number of DMA transmit buffers. Each buffer's size is ETH_DMA_BUFFER_SIZE.

@@ -403,6 +403,39 @@ err:
     return ret;
 }
 
+/* N-Series USB16 PATCH: several frames under ONE take of the transmit mutex.
+ * The audio sender puts out about six frames per 250 us pass; a mutex
+ * round-trip per frame was ~2 us of each ~8 us send. begin() returns ESP_OK
+ * with the mutex held; then any number of esp_eth_transmit_locked(); end(). */
+esp_err_t esp_eth_transmit_begin(esp_eth_handle_t hdl)
+{
+    esp_eth_driver_t *eth_driver = (esp_eth_driver_t *)hdl;
+    if (!eth_driver || atomic_load(&eth_driver->link) != ETH_LINK_UP) {
+        return ESP_ERR_INVALID_STATE;
+    }
+#if CONFIG_ETH_TRANSMIT_MUTEX
+    if (xSemaphoreTake(eth_driver->transmit_mutex, pdMS_TO_TICKS(ESP_ETH_TX_TIMEOUT_MS)) == pdFALSE) {
+        return ESP_ERR_TIMEOUT;
+    }
+#endif
+    return ESP_OK;
+}
+
+esp_err_t esp_eth_transmit_locked(esp_eth_handle_t hdl, void *buf, size_t length)
+{
+    esp_eth_mac_t *mac = ((esp_eth_driver_t *)hdl)->mac;
+    return mac->transmit(mac, buf, length);
+}
+
+void esp_eth_transmit_end(esp_eth_handle_t hdl)
+{
+#if CONFIG_ETH_TRANSMIT_MUTEX
+    xSemaphoreGive(((esp_eth_driver_t *)hdl)->transmit_mutex);
+#else
+    (void)hdl;
+#endif
+}
+
 esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t hdl, void *ctrl, uint32_t argc, ...)
 {
     esp_err_t ret = ESP_OK;
@@ -426,6 +459,12 @@ esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t hdl, void *ctrl, uint32_t
 #if CONFIG_ETH_TRANSMIT_MUTEX
     xSemaphoreGive(eth_driver->transmit_mutex);
 #endif // CONFIG_ETH_TRANSMIT_MUTEX
+    /* N-Series USB16 PATCH: the transmit timestamp is waited for here, with
+     * the mutex released (see emac_esp_dma_tx_ts_collect). */
+    if (ret == ESP_OK && ctrl) {
+        extern void emac_esp_dma_tx_ts_collect(eth_mac_time_t *ts);
+        emac_esp_dma_tx_ts_collect((eth_mac_time_t *)ctrl);
+    }
     va_end(args);
 err:
     return ret;

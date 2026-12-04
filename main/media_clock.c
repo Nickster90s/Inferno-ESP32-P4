@@ -145,6 +145,8 @@ void mclk_arm(bool on)
 
 bool mclk_is_armed(void) { return g_mclk.armed; }
 
+#define MCLK_READ_MAX_US    100     // ~10 frames at 96 kHz, well inside the 32-frame band
+
 void mclk_tick(void)
 {
 
@@ -172,11 +174,23 @@ void mclk_tick(void)
 
     if (!g_mclk.anchored) { mclk_anchor(); return; }
 
-    uint64_t now;
-    if (!mclk_now_samples(&now)) return;
+    // BOTH READINGS TOGETHER. emac_rx (priority 24) can preempt this task between
+    // them, and playout then reads newer than now: a false negative error of the
+    // preemption time. At 27000 packets/s, 96 kHz: -64 to -1024 frames, always
+    // negative, and every one stepped the playout out and back, two clicks each
+    // (2026-11-05). A reading that took too long says nothing, so take it again.
+    uint64_t now = 0, playout = 0;
+    bool clean = false;
+    for (int tries = 0; tries < 3 && !clean; tries++) {
+        int64_t t0 = esp_timer_get_time();
+        if (!mclk_now_samples(&now)) return;
+        playout = jb_playout_idx();
+        clean = esp_timer_get_time() - t0 < MCLK_READ_MAX_US;
+        if (!clean) g_mclk.read_retries++;
+    }
+    if (!clean) return;
 
     uint64_t target  = now - g_mclk.latency_frames + g_mclk.dma_depth_frames;
-    uint64_t playout = jb_playout_idx();
     int64_t  err     = (int64_t)target - (int64_t)playout;   // signed, always
 
     g_mclk.error_frames = (int32_t)err;

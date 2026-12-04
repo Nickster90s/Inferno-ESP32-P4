@@ -2,6 +2,7 @@
 #include "reqlog.h"
 #include "eth_ts.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #include <math.h>
 #include <stdlib.h>
 #include "app_config.h"
@@ -115,6 +116,7 @@ static int build_stats(char *out, size_t cap)
         "mclk_lsb_ppb=%u\n"
         "mclk_anchors=%u\n"
         "mclk_reset_steps=%u\n"
+        "mclk_read_retries=%u\n"
         "mclk_latency_us=%u\nmclk_latency_cfg_us=%u\n"
         "jb_level_frames=%d\n"
         "jb_underrun_frames=%u\n"
@@ -169,7 +171,7 @@ static int build_stats(char *out, size_t cap)
         g_mclk.armed, g_mclk.anchored, (int)g_mclk.error_frames,
         (int)g_mclk.ppb_target, (int)g_mclk.ppb_applied, (int)g_mclk.ppb_ff,
         (unsigned)mclk_hw_lsb_ppb(), (unsigned)g_mclk.anchors,
-        (unsigned)g_mclk.reset_steps, (unsigned)mclk_get_latency_us(), (unsigned)mclk_get_config_latency_us(),
+        (unsigned)g_mclk.reset_steps, (unsigned)g_mclk.read_retries, (unsigned)mclk_get_latency_us(), (unsigned)mclk_get_config_latency_us(),
         (int)jb.level_frames, (unsigned)jb.frames_underrun,
         (unsigned)jb.pkt_written, (unsigned)jb.pkt_late, (unsigned)jb.pkt_future,
         (unsigned)jb.playout_steps,
@@ -202,6 +204,14 @@ static int build_stats(char *out, size_t cap)
     }
     if ((size_t)n < cap)
         n += snprintf(out + n, cap - n, "dma_isr_max_us=%u\n", (unsigned)jb_take_isr_max_us());
+    if ((size_t)n < cap)
+        n += snprintf(out + n, cap - n,
+            "eth_ptp_torn_reads=%u\neth_net_in_dropped=%u\neth_net_in_max_us=%u\n"
+            "eth_rx_peeked=%u\nheap_int_free=%u\nheap_int_min=%u\n",
+            (unsigned)g_eth_ts_torn_reads, (unsigned)eth_ts_net_in_dropped(),
+            (unsigned)eth_ts_net_in_take_max_us(), (unsigned)eth_ts_rx_peeked(),
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     return n;
 }
 
