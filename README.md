@@ -146,8 +146,10 @@ their offsets.
 
 ## Web page and firmware update
 
-Open `http://169.254.3.29/` (the DAC8's address, as Dante Controller shows it)
-from a computer on the Dante network:
+Open `http://n-series-dac8-XXXXXX.local/` (XXXXXX = the last three bytes of
+the MAC; the same name as under the AVB firmware, and it does not change when
+the device is renamed) or its address as Dante Controller shows it, from a
+computer on the Dante network:
 
 - **Status**: name, address, clock lock and offset, rate, latency, flows, late
   packets, what each output receives.

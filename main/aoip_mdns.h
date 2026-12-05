@@ -12,7 +12,8 @@
 #include "esp_err.h"
 
 esp_err_t aoip_mdns_start(void);
-const char *aoip_mdns_hostname(void);
+const char *aoip_mdns_hostname(void);   // the device name (not the mDNS host)
+const char *aoip_mdns_host(void);       // the mDNS host name: n-series-<board>-xxxxxx
 esp_err_t aoip_mdns_set_name(const char *name);
 
 #endif // AOIP_MDNS_H
