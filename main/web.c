@@ -46,9 +46,13 @@ static const char *TAG = "web";
 // the server keeps them apart as two products.
 #if CONFIG_ESP_REV_MIN_FULL >= 300
 #define FW_PRODUCT  "dac8v3"
+#define FW_PRODUCTS "{\"aoip\":\"dac8v3\",\"avb\":\"avbdac8v3\"}"
 #else
 #define FW_PRODUCT  "dac8"
+#define FW_PRODUCTS "{\"aoip\":\"dac8\",\"avb\":\"avbdac8\"}"
 #endif
+// The page offers the latest of either firmware family; the board runs both.
+#define FW_FAMILY   "aoip"
 
 // .fw = app image + this trailer (tools/fwsign.py)
 #define FW_TRAILER  128
@@ -60,6 +64,7 @@ extern const char pub_start[]  asm("_binary_fw_sign_pub_pem_start");
 extern const char pub_end[]    asm("_binary_fw_sign_pub_pem_end");
 
 static volatile bool s_updating;
+static volatile uint32_t s_status_hits;    // /api/status answered (the trial confirms on it)
 
 // ---------------------------------------------------------------------------
 
@@ -100,6 +105,7 @@ static void read_other_version(void)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
+    s_status_hits++;
     const esp_app_desc_t *app = esp_app_get_description();
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_netif_ip_info_t ip = { 0 };
@@ -116,7 +122,7 @@ static esp_err_t status_get(httpd_req_t *req)
     jstr(name, sizeof(name), aoip_mdns_hostname());
     int o = snprintf(buf, 3072,
         "{\"name\":\"%s\",\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"" IPSTR "\","
-        "\"product\":\"" FW_PRODUCT "\",\"version\":\"%s\",\"build\":\"%s %.5s · %s\",\"idf\":\"%s\","
+        "\"product\":\"" FW_PRODUCT "\",\"family\":\"" FW_FAMILY "\",\"products\":" FW_PRODUCTS ",\"version\":\"%s\",\"build\":\"%s %.5s · %s\",\"idf\":\"%s\","
         "\"slot\":\"%s\",\"previous\":\"%s\",\"update_url\":\"%s\",\"updating\":%d,"
         "\"uptime_s\":%llu,\"rate\":%u,\"latency_us\":%u,\"latency_set_us\":%u,"
         "\"gain_db\":%d,\"gain_min\":%d,\"gain_max\":%d,\"mute\":%d,"
@@ -313,14 +319,18 @@ static esp_err_t previous_post(httpd_req_t *req)
 }
 
 // A new image runs on trial (rollback): it keeps the slot once it has run
-// for a minute. A crash or reset before that boots the previous one again.
+// for a minute AND this page has been reached since then -- the page is the
+// only way back to the other firmware without USB. Until then a reset or
+// power cycle boots the previous firmware again.
 static void confirm_task(void *arg)
 {
     esp_ota_img_states_t st;
     const esp_partition_t *run = esp_ota_get_running_partition();
     if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
-        ESP_LOGW(TAG, "new firmware on trial: confirmed after 60 s");
+        ESP_LOGW(TAG, "new firmware on trial: confirmed once the web page is reached after 60 s");
         vTaskDelay(pdMS_TO_TICKS(60000));
+        const uint32_t hits = s_status_hits;
+        while (s_status_hits == hits) vTaskDelay(pdMS_TO_TICKS(1000));
         esp_ota_mark_app_valid_cancel_rollback();
         ESP_LOGW(TAG, "new firmware confirmed");
     }

@@ -47,6 +47,9 @@ td:first-child{color:var(--mut);width:28px}
 <div><div class="k">Installed</div><div class="v" id="fwv">–</div></div>
 <div><div class="k">Latest on server</div><div class="v" id="fwl">–</div></div>
 <div><div class="k">Built</div><div class="v" id="fwb" style="font-size:13px">–</div></div></div>
+<div class="row" id="famrow" style="display:none"><span class="sub">Firmware on the server:</span>
+<label><input type="radio" name="fam" value="aoip"> AoIP</label>
+<label><input type="radio" name="fam" value="avb"> AVB / Milan</label></div>
 <div class="notes" id="notes"></div>
 <div class="row"><button id="check">Check for update</button><button id="install" class="primary" style="display:none"></button>
 <button id="previous" style="display:none"></button></div>
@@ -58,7 +61,8 @@ td:first-child{color:var(--mut);width:28px}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let st = null, latest = null, dragging = false, busy = false;
+const FAM = {aoip: 'AoIP', avb: 'AVB / Milan'};
+let fam = null, st = null, latest = null, dragging = false, busy = false;
 
 function cmpVer(a, b) {
   const pa = String(a).split(/[.-]/).map(n => parseInt(n) || 0), pb = String(b).split(/[.-]/).map(n => parseInt(n) || 0);
@@ -85,7 +89,7 @@ function render(s) {
     + cell('Clock offset', s.ptp_locked ? (s.ptp_offset_ns / 1000).toFixed(1) + ' µs' : '–')
     + cell('Audio flows', s.flows) + cell('Late packets', s.late) + cell('Clock losses', s.ptp_lock_losses)
     + cell('Up', dur(s.uptime_s));
-  $('fwv').textContent = s.version; $('fwb').textContent = s.build;
+  $('fwv').textContent = (s.family ? FAM[s.family] + ' ' : '') + s.version; $('fwb').textContent = s.build;
   $('previous').style.display = s.previous && s.previous !== s.version ? '' : 'none';
   $('previous').textContent = 'Go back to ' + s.previous;
   $('chs').innerHTML = s.channels.map((c, i) => `<tr><td>${i + 1}</td><td>${esc(c.name || 'Output ' + (i + 1))}</td>`
@@ -110,10 +114,14 @@ $('mute').addEventListener('click', () => setVol('mute=' + (st && st.mute ? 0 : 
 async function check(quiet) {
   if (!st) return;
   if (!st.update_url) { if (!quiet) msg('No update server is set in this firmware; install a file instead.', true); return; }
-  const q = new URLSearchParams({id: st.mac, name: st.name, version: st.version, ip: st.ip, rate: st.rate,
-    latency_us: st.latency_us, gain_db: st.gain_db, flows: st.flows, uptime_s: st.uptime_s});
+  if (!fam) fam = st.family || 'aoip';
+  // Only a check for the firmware this device runs is its check-in.
+  const own = !st.family || fam === st.family;
+  const q = new URLSearchParams(own ? {id: st.mac, name: st.name, version: st.version, ip: st.ip, rate: st.rate,
+    latency_us: st.latency_us, gain_db: st.gain_db, flows: st.flows, uptime_s: st.uptime_s} : {});
+  const product = st.products ? st.products[fam] : st.product;
   try {
-    const r = await fetch(`${st.update_url}/api/firmware/${st.product}/latest?${q}`, {cache: 'no-store'});
+    const r = await fetch(`${st.update_url}/api/firmware/${product}/latest?${q}`, {cache: 'no-store'});
     if (!r.ok) throw new Error('server answered ' + r.status);
     latest = await r.json();
     if (!quiet) msg('');
@@ -124,14 +132,21 @@ async function check(quiet) {
   showLatest();
 }
 function showLatest() {
+  if (st && st.products) {
+    $('famrow').style.display = '';
+    for (const r of document.querySelectorAll('input[name=fam]')) { r.checked = r.value === (fam || st.family); r.disabled = busy; }
+  }
   if (!latest || !st) { $('install').style.display = 'none'; return; }
-  $('fwl').textContent = latest.version;
+  const other = !!st.family && fam !== st.family;
+  $('fwl').textContent = (st.family ? FAM[fam] + ' ' : '') + latest.version;
   $('notes').textContent = latest.notes || '';
   const newer = cmpVer(latest.version, st.version) > 0;
-  $('install').style.display = newer && !busy ? '' : 'none';
-  $('install').textContent = 'Install ' + latest.version;
-  if (!newer && !busy && !$('fwmsg').textContent) msg('Up to date.');
+  $('install').style.display = (other || newer) && !busy ? '' : 'none';
+  $('install').textContent = other ? `Switch to ${FAM[fam]} ${latest.version}` : 'Install ' + latest.version;
+  if (!other && !newer && !busy && !$('fwmsg').textContent) msg('Up to date.');
 }
+for (const r of document.querySelectorAll('input[name=fam]'))
+  r.addEventListener('change', () => { fam = r.value; latest = null; $('fwl').textContent = '–'; $('notes').textContent = ''; msg(''); check(false); });
 
 function upload(blob) {
   return new Promise((ok, bad) => {
@@ -152,9 +167,9 @@ async function waitBack(before) {
   }
   throw new Error('the DAC8 did not come back within 90 s');
 }
-async function install(getBlob, label) {
+async function install(getBlob, label, note) {
   if (busy) return;
-  if (!confirm(`Install ${label}? The outputs are muted during the update and the DAC8 restarts (about 20 s).`)) return;
+  if (!confirm(`Install ${label}? The outputs are muted during the update and the DAC8 restarts (about 20 s).` + (note ? '\n\n' + note : ''))) return;
   busy = true; showLatest();
   for (const b of ['check', 'previous', 'file']) $(b).disabled = true;
   $('prog').style.display = 'block'; $('prog').value = 0;
@@ -162,6 +177,8 @@ async function install(getBlob, label) {
     msg('Downloading…'); const blob = await getBlob();
     msg('Sending to the DAC8…'); await upload(blob);
     msg('Verified. Restarting…'); const s = await waitBack(st.uptime_s + 5);
+    // The other firmware has its own page: load it.
+    if ((s.family || '') !== (st.family || '')) { location.reload(); return; }
     render(s);
     msg(`Running ${s.version}. It stays on trial for a minute; if it restarts before then, the old version comes back.`);
   } catch (e) { msg('Update failed: ' + e.message, true); }
@@ -174,14 +191,19 @@ $('install').addEventListener('click', () => install(async () => {
   const r = await fetch(new URL(latest.url, st.update_url + '/'), {cache: 'no-store'});
   if (!r.ok) throw new Error('download: server answered ' + r.status);
   return r.blob();
-}, latest.version));
+}, (st.family ? FAM[fam] + ' ' : '') + latest.version,
+   st.family && fam !== st.family ? `This replaces the ${FAM[st.family]} firmware. Patch it again from the ${fam === 'avb' ? 'Milan controller (Hive)' : 'AoIP controller'}; "Go back" returns to the current firmware.` : ''));
 $('file').addEventListener('change', () => { const f = $('file').files[0]; if (f) install(async () => f, f.name); });
 $('previous').addEventListener('click', async () => {
   if (!confirm(`Go back to ${st.previous}? The DAC8 restarts.`)) return;
   const r = await fetch('/api/previous', {method: 'POST'});
   if (!r.ok) return msg(await r.text(), true);
   msg('Restarting…');
-  try { render(await waitBack(st.uptime_s + 5)); msg('Running ' + st.version + '.'); } catch (e) { msg(e.message, true); }
+  try {
+    const s = await waitBack(st.uptime_s + 5);
+    if ((s.family || '') !== (st.family || '')) { location.reload(); return; }
+    render(s); msg('Running ' + st.version + '.');
+  } catch (e) { msg(e.message, true); }
 });
 
 poll().then(() => check(true));

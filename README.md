@@ -155,6 +155,10 @@ from a computer on the Dante network:
   NVS; **Mute**, not kept (after a power cycle there is sound again).
 - **Firmware**: installed and latest version, **Install** (from the update
   server), install a `.fw` file by hand, and **Go back** to the previous one.
+  Since 1.1.3 a choice **AoIP / AVB / Milan** picks which firmware the page
+  asks the server for: on AVB it offers **Switch to AVB / Milan x.y**, the AVB
+  DAC8 firmware (`../esp32p4-avb-rx`, product `avbdac8`/`avbdac8v3`), and the
+  AVB firmware's page offers the way back the same way.
 
 **The browser does the internet part.** The DAC8 has only its link-local Dante
 address and no route out, but the computer showing the page usually has one
@@ -177,7 +181,9 @@ not in git: **keep a copy**; without it no update can be made for boards
 already in the field (they would need USB again).
 
 **Trial and rollback.** A new image boots on trial and confirms itself after
-60 s. A reset before that (crash, power cut) makes the bootloader start the
+60 s and one visit of the page after that (since 1.1.3; the page is the only
+way back without USB, so an image whose page cannot be reached must not
+stay). A reset before that (crash, power cut) makes the bootloader start the
 previous image again (tested with a hard reset during the trial). An update
 started during a trial confirms the running image first, since ESP-IDF will
 not start an update from an unconfirmed one.
