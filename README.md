@@ -508,7 +508,7 @@ What a receiver has to answer before the controller will even show it:
 
 | port | what | notes |
 |---|---|---|
-| mDNS | `_netaudio-arc`, `_netaudio-cmc` | `id=` is the EUI-64 of the MAC and must match everywhere else |
+| mDNS | `_netaudio-arc`, `_netaudio-cmc`, `_http` | `id=` is the EUI-64 of the MAC and must match everywhere else. Host `n-series-dac8-xxxxxx.local` since 1.1.4 (the same under the AVB firmware); the device name is the instance name |
 | 8800 | CMC `0x1001` | the controller's **first** unicast; unanswered, it never sends ARC |
 | 8700 → 224.0.0.231:8702 | board, product, network, clock, caps | announced every 3 s; network info carries the IP and gates routing; clock info makes us a v1 Follower of the right Leader |
 | → 224.0.0.233:8708 | 1 Hz heartbeat | clock, sync quality, meters, latency blocks |
