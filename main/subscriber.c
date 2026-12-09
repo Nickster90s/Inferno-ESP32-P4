@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
+#include "substore.h"
 #include "aoip_info.h"
 #include <string.h>
 #include <stdio.h>
@@ -62,24 +63,73 @@ typedef struct {
 #define NVS_NS   "subs"
 #define NVS_KEY  "ch"
 
-static void save(void)
+// SAVING IS DEFERRED AND SMALL (substore.c). A change marks its channel;
+// the subscriber task stores the marked channels once nothing has changed for
+// SAVE_QUIET_MS -- the controller patches channel by channel -- one 128-byte
+// flash record each, with a pause between them so the audio catches up after
+// every (sub-millisecond) stall. A power cut inside that window loses the patch.
+#define SAVE_QUIET_MS   2000
+static volatile uint32_t s_save_mask;
+static volatile int64_t  s_save_due;
+
+static void save_later(uint8_t c)
 {
-    saved_ch_t sv[AP_NCH];
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int c = 0; c < AP_NCH; c++) {
-        memcpy(sv[c].tx_channel, s_ch[c].tx_channel, sizeof(sv[c].tx_channel));
-        memcpy(sv[c].tx_device,  s_ch[c].tx_device,  sizeof(sv[c].tx_device));
-        memcpy(sv[c].friendly,   s_ch[c].friendly,   sizeof(sv[c].friendly));
-    }
-    xSemaphoreGive(s_lock);
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, NVS_KEY, sv, sizeof(sv));
-    nvs_commit(h);
-    nvs_close(h);
+    __atomic_or_fetch(&s_save_mask, 1u << c, __ATOMIC_RELAXED);
+    s_save_due = esp_timer_get_time() + SAVE_QUIET_MS * 1000LL;
 }
 
+static void save_due(void)
+{
+    if (!s_save_mask || esp_timer_get_time() < s_save_due) return;
+    const uint32_t m = __atomic_exchange_n(&s_save_mask, 0, __ATOMIC_RELAXED);
+    for (uint8_t c = 0; c < AP_NCH; c++) {
+        if (!(m & (1u << c))) continue;
+        substore_ch_t v;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        memcpy(v.tx_channel, s_ch[c].tx_channel, sizeof v.tx_channel);
+        memcpy(v.tx_device,  s_ch[c].tx_device,  sizeof v.tx_device);
+        memcpy(v.friendly,   s_ch[c].friendly,   sizeof v.friendly);
+        xSemaphoreGive(s_lock);
+        if (substore_put(c, &v) != ESP_OK) ESP_LOGE(TAG, "ch%u: could not store", c + 1);
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+static void load_nvs(void);
+
 static void load(void)
+{
+    if (substore_init() != ESP_OK) {
+        ESP_LOGE(TAG, "no flash store: subscriptions are not kept across a restart");
+        return;
+    }
+    bool any = false;
+    for (uint8_t c = 0; c < AP_NCH; c++) {
+        substore_ch_t v;
+        if (!substore_get(c, &v)) continue;
+        any = true;
+        memcpy(s_ch[c].tx_channel, v.tx_channel, sizeof(s_ch[c].tx_channel));
+        memcpy(s_ch[c].tx_device,  v.tx_device,  sizeof(s_ch[c].tx_device));
+        if (v.friendly[0]) memcpy(s_ch[c].friendly, v.friendly, sizeof(s_ch[c].friendly));
+        s_ch[c].status = s_ch[c].tx_channel[0] ? ARC_SUB_PENDING : ARC_SUB_NONE;
+        if (s_ch[c].tx_channel[0])
+            ESP_LOGI(TAG, "restored ch%d <- %s@%s", c + 1, s_ch[c].tx_channel, s_ch[c].tx_device);
+    }
+    if (any) return;
+    // First boot with the store: take over what NVS held (up to 1.2.1) and
+    // write it to the store now, at boot. NVS itself is left as it was.
+    load_nvs();
+    for (uint8_t c = 0; c < AP_NCH; c++) {
+        substore_ch_t v;
+        memcpy(v.tx_channel, s_ch[c].tx_channel, sizeof v.tx_channel);
+        memcpy(v.tx_device,  s_ch[c].tx_device,  sizeof v.tx_device);
+        memcpy(v.friendly,   s_ch[c].friendly,   sizeof v.friendly);
+        substore_put(c, &v);
+    }
+    ESP_LOGI(TAG, "subscriptions moved from NVS to the flash store");
+}
+
+static void load_nvs(void)
 {
     saved_ch_t sv[AP_NCH];
     size_t len = sizeof(sv);
@@ -115,7 +165,7 @@ esp_err_t subscriber_set(uint8_t c, const char *tx_channel, const char *tx_devic
     s_dirty = true;
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "ch%u <- %s@%s", c + 1, s_ch[c].tx_channel, s_ch[c].tx_device);
-    save();
+    save_later(c);
     aoip_info_notify_rx_change(1u << c);
     return ESP_OK;
 }
@@ -124,7 +174,7 @@ esp_err_t subscriber_rename(uint8_t c, const char *friendly)
 {
     if (c >= AP_NCH) return ESP_ERR_INVALID_ARG;
     strncpy(s_ch[c].friendly, friendly ? friendly : "", sizeof(s_ch[c].friendly) - 1);
-    save();
+    save_later(c);
     aoip_info_notify_rx_change(1u << c);
     return ESP_OK;
 }
@@ -511,6 +561,7 @@ static void sub_task(void *arg)
                 s_dirty = true;
             }
         }
+        save_due();
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

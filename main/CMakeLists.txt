@@ -19,6 +19,7 @@ idf_component_register(
         "reqlog.c"
         "aoip_mdns.c"
         "subscriber.c"
+        "substore.c"
         "telem.c"
         "console.c"
         "web.c"
@@ -28,7 +29,7 @@ idf_component_register(
     REQUIRES
         esp_eth esp_netif esp_timer esp_driver_i2s esp_driver_spi esp_driver_i2c esp_driver_gpio esp_driver_pcnt
         lwip mdns nvs_flash esp_hw_support driver console vfs esp_mm
-        esp_http_server app_update esp_app_format bootloader_support mbedtls
+        esp_http_server app_update esp_app_format bootloader_support mbedtls spi_flash esp_partition
 )
 
 # Sample rate.
