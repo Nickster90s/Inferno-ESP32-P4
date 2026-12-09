@@ -959,7 +959,9 @@ stored on the device.
    (`AP_PTP_TRACE=0`). Use the telemetry stream (UDP 7778) instead.
 5. **Sub-millisecond latency is untested.** (1.2.1: 0.5 ms can now be chosen
    in the controller; it needs a transmitter with small packets, e.g. USB16
-   in its 0.5 ms mode, fpp 16.) The receiver's minimum is 0.75 ms
+   in its 0.5 ms mode, fpp 16. Bench 2026-12-09: set to 0.5 ms in Dante
+   Controller, flow from USB16 at PCM 32 / 96 kHz: no new late packets in
+   ~15 minutes, 7 underrun frames; the user hears it as tight but clean.) The receiver's minimum is 0.75 ms
    at 96 kHz, but no transmitter on the bench can go that low: the macOS DVS
    is clean to 1.75 ms; Inferno on Linux stalls ~3 ms every 20–40 s; the FPGA
    transmitter's timestamps run ~3 ms behind PTP while it advertises 1 ms.
