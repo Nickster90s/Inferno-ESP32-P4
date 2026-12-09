@@ -16,7 +16,8 @@
 // ---------------------------------------------------------------------------
 
 #define AP_NCH              8           // PCM1690 = 8 channels, DAC only
-#define AP_BITS_PER_SAMPLE  24          // AoIP wire format, MSB-justified BE
+#define AP_BITS_PER_SAMPLE  24          // NATIVE encoding (descriptor / mDNS "enc"); the live one is rate_enc_bits()
+#define AP_ENC_DEFAULT      24          // wire encoding until the controller sets PCM 32 (NVS)
 
 // Output order. 1: receive channel 1 plays on DAC output 8 (VOUT8) and channel
 // 8 on output 1; 0: channel n on output n. Only where the samples enter the

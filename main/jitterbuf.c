@@ -234,9 +234,9 @@ static inline void sync_out(int32_t *p, size_t frames)
 }
 
 bool jb_write(uint64_t first_idx, uint32_t nframes,
-              uint32_t nslots, const int8_t *slot_to_ch, const uint8_t *be24)
+              uint32_t nslots, const int8_t *slot_to_ch, const uint8_t *be, uint32_t bps)
 {
-    if (nframes == 0 || nslots == 0) { s_st.pkt_malformed++; return false; }
+    if (nframes == 0 || nslots == 0 || (bps != 3 && bps != 4)) { s_st.pkt_malformed++; return false; }
     if (!s_ready || !s_anchored) return false;
 
     // The DMA's READ head: where it is, plus what it may already have fetched.
@@ -256,9 +256,9 @@ bool jb_write(uint64_t first_idx, uint32_t nframes,
     }
 
     const uint32_t gain = s_gain_q16;
-    const uint8_t *src = be24;
+    const uint8_t *src = be;
     int32_t *seg = NULL; size_t seg_n = 0;       // contiguous run to write back
-    for (uint32_t f = 0; f < nframes; f++, src += nslots * 3) {
+    for (uint32_t f = 0; f < nframes; f++, src += nslots * bps) {
         int64_t a = (int64_t)first_idx + f;
         if (a < read_a) continue;                // partially late: keep the rest
 
@@ -268,15 +268,17 @@ bool jb_write(uint64_t first_idx, uint32_t nframes,
         seg_n++;
 
         const uint8_t *p = src;
-        for (uint32_t s = 0; s < nslots; s++, p += 3) {
+        for (uint32_t s = 0; s < nslots; s++, p += bps) {
             int8_t ch = slot_to_ch[s];
             if (ch >= 0 && ch < AP_NCH) {
-                // AoIP is 24-bit big-endian MSB-justified; shifting it up by 8
-                // yields exactly the 32-bit MSB-justified word the I2S slot
-                // wants. At 0 dB that is all there is to it.
+                // AoIP is big-endian MSB-justified, PCM 24 or 32: as a 32-bit
+                // word (PCM 24 with a zero low byte) it is exactly the
+                // MSB-justified word the I2S slot wants. At 0 dB that is all
+                // there is to it; the PCM1690 uses the top 24 bits.
                 int32_t v = (int32_t)(((uint32_t)p[0] << 24) |
                                       ((uint32_t)p[1] << 16) |
-                                      ((uint32_t)p[2] << 8));
+                                      ((uint32_t)p[2] << 8) |
+                                      (bps == 4 ? (uint32_t)p[3] : 0));
                 if (gain != 65536) {
                     // Output gain, saturating: clip at full scale, never wrap.
                     int64_t g = ((int64_t)v * gain) >> 16;

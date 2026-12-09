@@ -97,7 +97,9 @@ esp_err_t chan_resolve(const char *channel, const char *device, tx_channel_t *ou
         out->tx_channel_id = (uint16_t)txt_u32(r, "id", 0);
         out->dbcp1     = (uint16_t)txt_u32(r, "dbcp1", DRR_START_FLOWS);
         out->sample_rate = txt_u32(r, "rate", 48000);
-        out->bits      = txt_u32(r, "enc", txt_u32(r, "en", 24));
+        // "en" is the CURRENT encoding; "enc" stays the native 24 on a Prodigy
+        // switched to PCM 32 (captured 2026-12-09). Bundle records carry only "enc".
+        out->bits      = txt_u32(r, "en", txt_u32(r, "enc", 24));
         out->nchan     = (uint16_t)txt_u32(r, "nchan", 8);
         out->latency_ns = txt_u32(r, "latency_ns", 0);
         parse_fpp(r, out);

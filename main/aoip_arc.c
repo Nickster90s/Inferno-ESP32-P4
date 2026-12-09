@@ -103,10 +103,10 @@ static uint16_t put_common_descriptor(aoip_msg_t *m)
     aoip_msg_u32(m, rate_hz());
     aoip_msg_u8 (m, 1);
     aoip_msg_u8 (m, 1);
-    aoip_msg_u16(m, AP_BITS_PER_SAMPLE);
+    aoip_msg_u16(m, AP_BITS_PER_SAMPLE);     // native: a Prodigy keeps 24 here at PCM 32
     aoip_msg_u16(m, 0x400);
-    aoip_msg_u16(m, AP_BITS_PER_SAMPLE);
-    aoip_msg_u16(m, AP_BITS_PER_SAMPLE);
+    aoip_msg_u16(m, (uint16_t)rate_enc_bits());   // current encoding, twice (captured 2026-12-09)
+    aoip_msg_u16(m, (uint16_t)rate_enc_bits());
     aoip_msg_u16(m, 0xE);                    // pcm_type, as the FPGA sends
     return off;
 }
@@ -296,7 +296,7 @@ static uint32_t handle(const uint8_t *req, uint32_t len, uint8_t *buf, uint16_t 
             aoip_msg_u16(&m, 1);
             aoip_msg_u32(&m, rate_hz());
             aoip_msg_u16(&m, 0);
-            aoip_msg_u16(&m, AP_BITS_PER_SAMPLE);
+            aoip_msg_u16(&m, (uint16_t)rate_enc_bits());
             aoip_msg_u16(&m, 1);
             aoip_msg_u16(&m, fl[i].nslots);
             aoip_msg_u16(&m, 1);                     // 8 channels: one word

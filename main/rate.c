@@ -88,11 +88,40 @@ esp_err_t rate_request(uint32_t hz)
     return err;
 }
 
+static uint32_t s_enc = AP_ENC_DEFAULT;
+uint32_t rate_enc_bits(void) { return s_enc; }
+bool rate_enc_supported(uint32_t bits) { return bits == 24 || bits == 32; }
+
+#define ENC_NVS_KEY  "enc"
+
+esp_err_t rate_enc_request(uint32_t bits)
+{
+    if (!rate_enc_supported(bits)) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(RATE_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u32(h, ENC_NVS_KEY, bits);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+static void enc_select(void)
+{
+    nvs_handle_t h; uint32_t v = 0;
+    if (nvs_open(RATE_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u32(h, ENC_NVS_KEY, &v) != ESP_OK) v = 0;
+        nvs_close(h);
+    }
+    s_enc = rate_enc_supported(v) ? v : AP_ENC_DEFAULT;
+}
+
 static const char *s_source = "default";
 
 esp_err_t rate_select(void)
 {
     uint32_t want = AP_RATE_DEFAULT;
+    enc_select();
 
 #if AP_PIN_RATE_SEL >= 0
     // Pull-up, so an unfitted switch reads high and gives 48 kHz -- the
@@ -134,7 +163,7 @@ esp_err_t rate_select(void)
                 (uint32_t)((uint64_t)s_current.dma_depth_frames * 1000000 / s_current.hz);
             s_current.latency_min_us = s_current.dma_depth_us + LATENCY_MARGIN_US;
 
-            ESP_LOGW(TAG, "===== %s =====", s_current.label);
+            ESP_LOGW(TAG, "===== %s, PCM %u on the network =====", s_current.label, (unsigned)s_enc);
             ESP_LOGI(TAG, "  source      %s%s", s_source,
                      (AP_RATE_PINNED && s_pin_level >= 0) ? " (PIN IGNORED)" : "");
 #if AP_PIN_RATE_SEL >= 0

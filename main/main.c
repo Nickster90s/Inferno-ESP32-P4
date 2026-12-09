@@ -197,7 +197,7 @@ void app_main(void)
     if (sync_led_start() != ESP_OK) ESP_LOGW(TAG, "sync LED did not start");
     xTaskCreate(igmp_keeper_task, "igmp_keep", 3072, NULL, 2, NULL);
 
-    ESP_LOGI(TAG, "up: %d channels, %s, %d-bit, fpp %u, latency %u us",
-             AP_NCH, rate_get()->label, AP_BITS_PER_SAMPLE,
+    ESP_LOGI(TAG, "up: %d channels, %s, PCM %u on the network, fpp %u, latency %u us",
+             AP_NCH, rate_get()->label, (unsigned)rate_enc_bits(),
              rate_get()->fpp, (unsigned)mclk_get_latency_us());
 }

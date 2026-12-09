@@ -77,7 +77,8 @@ static void handle_packet(flow_t *fl, const uint8_t *buf, int len)
     // The packet must be EXACTLY fpp frames of nslots channels. Checking only
     // divisibility would let a packet in the previous layout through during a
     // remap -- 2 slots x 32 frames is also 1 slot x 64 -- and scramble it.
-    uint32_t per_frame = nslots * 3;
+    const uint32_t bps = rate_enc_bytes();
+    uint32_t per_frame = nslots * bps;
     if (per_frame == 0 || h.sample_bytes != per_frame * fl->fpp) {
         s_st.wrong_len++;
         return;
@@ -115,7 +116,7 @@ static void handle_packet(flow_t *fl, const uint8_t *buf, int len)
         fl->next_idx = idx + nframes;
         fl->have_next = true;
     }
-    if (!jb_write(idx, nframes, nslots, map, h.samples)) fl->missed++;
+    if (!jb_write(idx, nframes, nslots, map, h.samples, bps)) fl->missed++;
 
     // Input meter: what the transmitter actually sent. Silence here and the
     // fault is upstream (nothing playing into that AoIP channel).
@@ -124,7 +125,7 @@ static void handle_packet(flow_t *fl, const uint8_t *buf, int len)
         if (ch < 0 || ch >= AP_NCH) continue;
         uint32_t pk = s_peak_in[ch];
         for (uint32_t f = 0; f < nframes; f++) {
-            const uint8_t *p = h.samples + (f * nslots + s) * 3;
+            const uint8_t *p = h.samples + (f * nslots + s) * bps;
             int32_t v = (int32_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8)) >> 8;
             uint32_t a = (uint32_t)(v < 0 ? -v : v);
             if (a > pk) pk = a;

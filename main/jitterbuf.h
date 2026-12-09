@@ -61,11 +61,12 @@ void jb_reset(uint64_t playout_idx);
 //   nframes     frames in the packet (fpp)
 //   nslots      channels interleaved per frame on the wire
 //   slot_to_ch  slot -> local channel, or -1 to discard that slot
-//   be24        pointer to nframes * nslots * 3 bytes
+//   be          pointer to nframes * nslots * bps bytes, big endian
+//   bps         bytes per sample on the wire: 3 (PCM 24) or 4 (PCM 32)
 //
 // Returns true if the packet landed, false if it was dropped (late/future).
 bool jb_write(uint64_t first_idx, uint32_t nframes,
-              uint32_t nslots, const int8_t *slot_to_ch, const uint8_t *be24);
+              uint32_t nslots, const int8_t *slot_to_ch, const uint8_t *be, uint32_t bps);
 
 uint64_t jb_playout_idx(void);           // absolute sample at the DAC now
 uint64_t jb_rx_head(void);

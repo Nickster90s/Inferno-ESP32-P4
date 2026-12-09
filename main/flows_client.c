@@ -134,7 +134,7 @@ static uint32_t build_request_body(const flow_request_t *r, uint8_t *out, uint32
 
     dw_wr16(out + n, (uint16_t)strings_offset);     n += 2;
     dw_wr32(out + n, rate_hz());                    n += 4;
-    dw_wr32(out + n, AP_BITS_PER_SAMPLE);           n += 4;
+    dw_wr32(out + n, rate_enc_bits());              n += 4;
     dw_wr16(out + n, 1);                            n += 2;
     dw_wr16(out + n, (uint16_t)nch);                n += 2;
     dw_wr16(out + n, addr_blob_offset);             n += 2;

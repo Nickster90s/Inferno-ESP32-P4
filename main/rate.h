@@ -54,4 +54,13 @@ bool rate_is_pinned(void);
 // the firmware is running 48" is a confusing failure to debug from the outside.
 int rate_pin_level(void);
 
+// AoIP WIRE ENCODING: PCM 24 or PCM 32 (bits per sample on the network).
+// Latched once at boot (NVS "rate"/"enc", set from the controller, default
+// AP_ENC_DEFAULT). The I2S slots are 32 bit either way; the PCM1690 uses the
+// top 24.
+bool rate_enc_supported(uint32_t bits);
+esp_err_t rate_enc_request(uint32_t bits);     // stored; takes effect after a restart
+uint32_t rate_enc_bits(void);                  // 24 or 32
+static inline uint32_t rate_enc_bytes(void) { return rate_enc_bits() / 8; }
+
 #endif // RATE_H

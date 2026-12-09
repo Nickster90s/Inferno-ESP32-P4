@@ -610,6 +610,26 @@ too late to play). A RedNet AM2's 0x8004 counts up (57, later 62) while its
 0x8003 moves every second. The latency measurement is not gated on PTP lock:
 gating it froze the controller's display through every brief unlock.
 
+## Encoding: PCM 24 or PCM 32, chosen in the controller (1.2.0)
+
+The board offers PCM 24 and PCM 32 (info 0x82 encoding table). The
+controller's SET, captured 2026-12-09 from it switching a Prodigy, is the
+encoding query's opcode 0x83 with content `u32 1, u32 bits` (0x18 / 0x20).
+As for the rate, the board answers with the new table, info 0x0100 and
+0x0106, stores the encoding in NVS (`rate/enc`) and restarts, so every flow
+is requested again in the new encoding (a transmitter at another encoding
+refuses). The ARC descriptors carry it as the Prodigy does: native 24 in the
+first field, the current encoding in the next two; `chan_resolve` reads a
+transmitter's current encoding from mDNS `en` (`enc` stays 24 on a Prodigy at
+PCM 32). The I2S slots were 32 bit already: PCM 32 goes into them whole and
+the PCM1690 uses the top 24 bits, so the analog result is the same. Ported
+from USB16 1.2.1. Running on the bench DAC8 (`dac8v3`, 169.254.127.2) since
+2026-12-09 via the web update, at PCM 24, receiving 2 channels from
+N-Series_USB16: PTP locked, flow up; one burst of 32 late packets / 76
+underrun frames ~75 s after boot, nothing after. Then both switched to PCM 32
+from Dante Controller: the flow from USB16 came back at 32 bit (USB16 only
+accepts requests in its own encoding), late 0, no new underrun frames.
+
 ## Sample rates: 48 and 96 kHz, chosen in the controller
 
 The controller's sample-rate menu works. The board advertises 48 and 96 kHz

@@ -332,7 +332,7 @@ static void send_clock_stats(const uint8_t *req)
 }
 
 // 0x0080 sample rates, 0x0082 encodings, 0x1009, 0x0084. Declares only what
-// this device can do: ONE rate (the one the boot pin chose) and 24-bit.
+// this device can do: 48 / 96 kHz and PCM 24 / 32.
 // 0x0080 rate table: item size, count, CURRENT rate, the same rate again,
 // 0x0002 0x0000, then the supported rates -- a RedNet AM2's layout, captured
 // while its rate was switched 48 -> 96 -> 44.1 kHz. `req` non-NULL makes this
@@ -358,6 +358,28 @@ static void send_rate_table(const uint8_t ip[4], uint16_t port, const uint8_t *r
     send_to(ip, port, n + 16 + 4 * nr);
 }
 
+// 0x0082 encoding table, the same layout as the rate table: item size, count,
+// CURRENT encoding, 0, 0x0002 0x0000, then the supported encodings. A Prodigy
+// lists 24, 16, 32; we can do 24 and 32. `req` non-NULL makes it a reply.
+static const uint32_t ENCODINGS[] = { 24, 32 };
+
+static void send_enc_table(const uint8_t ip[4], uint16_t port, const uint8_t *req, uint32_t bits)
+{
+    static const uint8_t op_default[8] = {0x07, 0x2a, 0x00, 0x82, 0, 0, 0, 0};
+    uint8_t op[8];
+    uint16_t seq = s_seq;
+    memcpy(op, op_default, 8);
+    if (req) { memcpy(op, req + 24, 8); op[3] = 0x82; seq = (uint16_t)((req[4] << 8) | req[5]); }
+    uint32_t n = put_hdr_seq(s_buf, 0xFFFF, op, seq);
+    uint8_t *c = s_buf + n;
+    const uint16_t ne = sizeof(ENCODINGS) / sizeof(ENCODINGS[0]);
+    put_u16(c, 0, 0x0018); put_u16(c, 2, ne);
+    put_u32(c, 4, bits); put_u32(c, 8, 0);
+    put_u16(c, 12, 2); put_u16(c, 14, 0);
+    for (uint16_t i = 0; i < ne; i++) put_u32(c, 16 + 4 * i, ENCODINGS[i]);
+    send_to(ip, port, n + 16 + 4 * ne);
+}
+
 // ---------------------------------------------------------------------------
 // SAMPLE RATE SET. Captured from the controller choosing 44.1 kHz for this
 // device: an info request with opcode byte 3 = 0x81 -- the same opcode as the
@@ -375,6 +397,8 @@ static esp_timer_handle_t s_restart_timer;
 
 static void restart_cb(void *arg) { (void)arg; eth_ts_reboot(); }
 
+static void announce_and_restart(void);
+
 static void handle_rate_set(const uint8_t *req, int len)
 {
     uint32_t hz = ((uint32_t)req[36] << 24) | ((uint32_t)req[37] << 16) |
@@ -391,6 +415,13 @@ static void handle_rate_set(const uint8_t *req, int len)
     }
     ESP_LOGW(TAG, "rate -> %u Hz requested by the controller: restarting", (unsigned)hz);
     send_rate_table(GRP_DEVINFO, AOIP_PORT_INFO, req, hz);
+    announce_and_restart();
+}
+
+// The tail of a rate or encoding switch: the notifications a RedNet AM2 sends,
+// then a restart onto the stored setting.
+static void announce_and_restart(void)
+{
     {
         static const uint8_t op[8] = {0x07, 0x2a, 0x01, 0x00, 0, 0, 0, 0};
         static const uint8_t body[8] = {0x01, 0x01, 0, 0, 0, 0, 0, 0x02};
@@ -409,19 +440,37 @@ static void handle_rate_set(const uint8_t *req, int len)
     esp_timer_start_once(s_restart_timer, 500000);   // let the replies get out
 }
 
+// ---------------------------------------------------------------------------
+// ENCODING SET (PCM 24 / 32). Captured 2026-12-09 from the controller
+// switching a Prodigy: opcode byte 3 = 0x83 (the encoding QUERY's opcode) with
+// content u32 1 (set), u32 bits. The Prodigy switches live; we store it and
+// restart like a rate switch, so every flow is requested again in the new
+// encoding. The I2S slots are 32 bit either way.
+// ---------------------------------------------------------------------------
+static void handle_enc_set(const uint8_t *req, int len)
+{
+    (void)len;
+    uint32_t bits = ((uint32_t)req[36] << 24) | ((uint32_t)req[37] << 16) |
+                    ((uint32_t)req[38] << 8)  |  (uint32_t)req[39];
+    if (bits == rate_enc_bits()) {
+        send_enc_table(GRP_DEVINFO, AOIP_PORT_INFO, req, bits);
+        return;
+    }
+    esp_err_t err = rate_enc_request(bits);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "encoding PCM %u refused (%s)", (unsigned)bits, esp_err_to_name(err));
+        send_enc_table(GRP_DEVINFO, AOIP_PORT_INFO, req, rate_enc_bits());
+        return;
+    }
+    ESP_LOGW(TAG, "encoding -> PCM %u requested by the controller: restarting", (unsigned)bits);
+    send_enc_table(GRP_DEVINFO, AOIP_PORT_INFO, req, bits);
+    announce_and_restart();
+}
+
 static void send_caps(const uint8_t ip[4], uint16_t port)
 {
     send_rate_table(ip, port, NULL, rate_hz());
-    {
-        static const uint8_t op[8] = {0x07, 0x2a, 0x00, 0x82, 0, 0, 0, 0};
-        uint32_t n = put_hdr(s_buf, 0xFFFF, op);
-        uint8_t *c = s_buf + n;
-        put_u16(c, 0, 0x0018); put_u16(c, 2, 1);
-        put_u32(c, 4, 24); put_u32(c, 8, 0);
-        put_u16(c, 12, 2); put_u16(c, 14, 0);
-        put_u32(c, 16, 24);
-        send_to(ip, port, n + 20);
-    }
+    send_enc_table(ip, port, NULL, rate_enc_bits());
     {
         static const uint8_t op[8] = {0x07, 0x2a, 0x10, 0x09, 0, 0, 0, 0};
         uint32_t n = put_hdr(s_buf, 0xFFFF, op);
@@ -488,7 +537,13 @@ static void info_rx(const uint8_t *req, int len, const struct sockaddr_in *from)
             req[34] == 0 && req[35] == 1) { handle_rate_set(req, len); break; }
         send_caps(src, sport);
         break;
-    case 0x83: case 0x85: send_caps(src, sport); break;
+    case 0x83:
+        // With content it is a SET (u32 1, u32 bits); without, a query.
+        if (len >= MCAST_HDR_LEN + 8 && req[32] == 0 && req[33] == 0 &&
+            req[34] == 0 && req[35] == 1) { handle_enc_set(req, len); break; }
+        send_caps(src, sport);
+        break;
+    case 0x85: send_caps(src, sport); break;
     default: {
         static uint64_t seen;
         uint64_t bit = 1ULL << (q & 63);
