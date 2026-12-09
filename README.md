@@ -966,6 +966,20 @@ stored on the device.
    is clean to 1.75 ms; Inferno on Linux stalls ~3 ms every 20–40 s; the FPGA
    transmitter's timestamps run ~3 ms behind PTP while it advertises 1 ms.
 
+## Patching without dropouts (1.2.2)
+
+Every flash write stops both cores and every interrupt not in IRAM (the P4
+has no flash auto-suspend in IDF 5.5). Up to 1.2.1 each patched channel
+rewrote the 1536-byte subscription blob in NVS: 10-47 ms with the receive
+path stopped (measured on USB16, same code). Now the subscriptions are an
+append-only log of 128-byte records in the last 64 KiB of the flash, outside
+the partition table (`substore.c`, the same file as in USB16), written 2 s
+after the last change, ~0.5 ms per channel; erasing only at boot. Bench
+2026-12-09: channels 3-4 patched and unpatched three times while 1-2 played
+from USB16 at 1 ms: nothing audible; the counters rose by 31 late packets
+and 96 underrun frames over the six changes (about 1 ms in total; not yet
+split between the stalls and the flow being replaced).
+
 ## Lessons carried across
 
 - 64-bit sample indices everywhere; the FPGA's 32-bit ring pointer wrapped
