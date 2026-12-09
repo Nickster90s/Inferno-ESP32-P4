@@ -8,10 +8,14 @@ static const char *TAG = "rate";
 //
 // The DMA plays the ring directly (jitterbuf.h), so a packet stamped T only has
 // to land before the DMA reads slot T + latency. It is sent fpp samples after
-// T (0.33 ms at 48/fpp16 and 96/fpp32) and crosses the network and our
-// receive path. 0.5 ms covers that for now; stage 2 (audio decoded in the EMAC
-// task) is what lets it shrink.
-#define LATENCY_MARGIN_US   500
+// T and crosses the network and our receive path (decoded in the EMAC task).
+// 430 us keeps the minimum (lead + margin) under 0.5 ms at both rates (96k:
+// 461 us, 48k: 492 us), so the controller offers its 0.5 ms preset. At 0.5 ms
+// it only works with small packets: the subscriber clamps fpp to what the
+// transmitter offers (USB16 and Prodigy: 167 us in their 0.5 ms mode; USB16's
+// packets reach a receiver within ~0.43 ms of their timestamp). Our own fpp
+// (0.33 ms) is too big for 0.5 ms; late packets then show as "late".
+#define LATENCY_MARGIN_US   430
 
 static const rate_profile_t s_profiles[] = {
     {

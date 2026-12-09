@@ -788,7 +788,9 @@ Measured on this board under the AVB firmware (`../esp32p4-avb-rx`, same
 I2S/DMA setup): the first descriptor's EOF comes 326-348 us after the
 channel starts, i.e. after 31-33 of its 32 frames have PLAYED, so there are
 0-1 frames between the memory the DMA reads and the pins. Now 3 + 0. Three
-effects: the minimum latency drops from 0.75 to 0.53 ms (96 kHz); packets
+effects: the minimum latency drops from 0.75 to 0.53 ms (96 kHz; 1.2.1 cut
+the arrival margin to 0.43 ms, minimum 0.46 ms, so the controller offers its
+0.5 ms preset); packets
 that arrive in the last 0.22 ms are no longer dropped as late; and the DAC no
 longer plays ~8 frames (~80 us) ahead of the PTP timeline. Telemetry
 `dma_depth_measured` repeats the measurement at every boot (expect -1..+1).
@@ -955,7 +957,9 @@ stored on the device.
 4. **Flow drops under heavy console logging.** Each log line blocks a core-0
    task for ~10 ms of UART time, so per-sample PTP tracing is compiled out
    (`AP_PTP_TRACE=0`). Use the telemetry stream (UDP 7778) instead.
-5. **Sub-millisecond latency is untested.** The receiver's minimum is 0.75 ms
+5. **Sub-millisecond latency is untested.** (1.2.1: 0.5 ms can now be chosen
+   in the controller; it needs a transmitter with small packets, e.g. USB16
+   in its 0.5 ms mode, fpp 16.) The receiver's minimum is 0.75 ms
    at 96 kHz, but no transmitter on the bench can go that low: the macOS DVS
    is clean to 1.75 ms; Inferno on Linux stalls ~3 ms every 20–40 s; the FPGA
    transmitter's timestamps run ~3 ms behind PTP while it advertises 1 ms.
