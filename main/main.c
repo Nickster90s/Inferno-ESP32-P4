@@ -29,6 +29,7 @@
 #include "subscriber.h"
 #include "telem.h"
 #include "console.h"
+#include "netcfg.h"
 #include "web.h"
 #include "sync_led.h"
 #include "aoip_wire.h"
@@ -121,6 +122,7 @@ void app_main(void)
 
     // 1. Ethernet
     ESP_ERROR_CHECK(eth_ts_init());
+    netcfg_apply(eth_ts_netif());      // static address from Dante Controller, or DHCP / link-local
     ESP_ERROR_CHECK(eth_ts_start());
 
     // Hardware multicast filter. The FPGA needed a gateware equivalent of this

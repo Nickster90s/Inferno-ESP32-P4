@@ -5,6 +5,7 @@
 // RECEIVER (8 rx channels, no tx) and those differences are called out.
 
 #include "aoip_info.h"
+#include "netcfg.h"
 #include "reqlog.h"
 #include "aoip_wire.h"
 #include "eth_ts.h"
@@ -91,6 +92,8 @@ static void send_to(const uint8_t ip[4], uint16_t port, uint32_t n)
     sendto(s_sock, s_buf, n, 0, (struct sockaddr *)&to, sizeof(to));
     s_seq++;
 }
+
+static void restart_soon(void);
 
 static bool our_ip(uint8_t ip[4], uint8_t mask[4], uint8_t gw[4])
 {
@@ -212,7 +215,11 @@ static void send_device_info(const uint8_t ip[4], uint16_t port)
     memset(c, 0, 200);
     c[0] = 4; c[1] = 1; c[2] = 0; c[3] = 6;           // firmware version
     c[4] = 4; c[5] = 1; c[6] = 0; c[7] = 3;           // hardware version
-    c[0x16] = 0x10;                                   // has manufacturer name
+    // 0x10 manufacturer name; 0x40 = bit 14 of the u32 at 0x14, which
+    // DanteController.jar's IVersions.hasStaticIp() tests: without it the
+    // Network Config tab says "does not support static addressing" (FPGA
+    // Switchover, README "Setting the IP from Dante Controller").
+    c[0x16] = 0x10 | 0x40;
     // CONFIGURATION CAPABILITIES (inferno: "identify / sample-rate & encoding
     // config / reboot / factory reset"). 0 made the controller say "This
     // device does not support sample rate configuration". 0xdb is a RedNet
@@ -246,24 +253,164 @@ static void send_product_info(const uint8_t ip[4], uint16_t port)
 // without an address DC cannot send ARC. Request is 0x13, reply is 0x11.
 static void send_network_info(const uint8_t ip_dst[4], uint16_t port)
 {
+    // 0x0011 interface status. Layout from the conmon_audinate_interface_*
+    // accessors in libDanteController.dylib, checked against a PRODIGY1-32
+    // (FPGA Switchover, STATIC_ADDRESSING_HANDOFF.md):
+    //   u16 interfaces n, u16 mode (0 on one-interface devices), then per
+    //   interface 28 bytes: u32 link Mbps, u16 flags (1 link up, 2 static),
+    //   mac[6], ip, netmask, dns, gateway; then u16 0x0018 (reboot record
+    //   size), u16 offset of the reboot records counted from the opcode
+    //   (28 n + 0x14), u16 flags (3, as the PRODIGY), u16 0; then n reboot
+    //   records of 0x18 bytes: u16 flags (4 valid, 2 static), u16 0, ip,
+    //   netmask, dns, gateway, 4 x 0. All zero = nothing pending; a record
+    //   that differs from the live state makes the controller say the device
+    //   must be rebooted.
     static const uint8_t op[8] = {0x07, 0x2a, 0x00, 0x11, 0, 0, 0, 0};
     uint8_t ip[4], mask[4], gw[4];
     if (!our_ip(ip, mask, gw)) return;
+    const netcfg_t *live = netcfg_live();
+    uint8_t dns[4] = { 0 };
+    if (live->is_static) memcpy(dns, live->dns, 4);
+
+    const int mbit = 100;                     // IP101 PHY
 
     uint32_t n = put_hdr(s_buf, 0xFFFF, op);
     uint8_t *c = s_buf + n;
     uint32_t o = 0;
-    static const uint8_t lead[6] = {0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
-    memcpy(c + o, lead, 6); o += 6;
-    put_u16(c, o, 100); o += 2;               // 100 Mbit/s -- IP101 on this board
-    put_u16(c, o, 1);   o += 2;
+    put_u16(c, o, 1); o += 2;                 // one interface
+    put_u16(c, o, 0); o += 2;                 // mode
+    put_u32(c, o, (uint32_t)(mbit > 0 ? mbit : 100)); o += 4;
+    put_u16(c, o, (uint16_t)((eth_ts_link_up() ? 1 : 0) | (live->is_static ? 2 : 0))); o += 2;
     memcpy(c + o, eth_ts_mac(), 6); o += 6;
     memcpy(c + o, ip, 4);   o += 4;
     memcpy(c + o, mask, 4); o += 4;
+    memcpy(c + o, dns, 4);  o += 4;
     memcpy(c + o, gw, 4);   o += 4;
-    memcpy(c + o, gw, 4);   o += 4;           // DNS: none; inferno repeats gw
-    memset(c + o, 0, 32); c[o + 1] = 0x18; c[o + 3] = 0x30; o += 32;
+    put_u16(c, o, 0x0018);      o += 2;
+    put_u16(c, o, 28 + 0x14);   o += 2;
+    put_u16(c, o, 0x0003);      o += 2;
+    put_u16(c, o, 0x0000);      o += 2;
+    memset(c + o, 0, 0x18);
+    if (netcfg_pending()) {
+        const netcfg_t *st = netcfg_stored();
+        put_u16(c, o, (uint16_t)(0x0004 | (st->is_static ? 0x0002 : 0)));
+        if (st->is_static) {
+            memcpy(c + o + 4,  st->ip, 4);
+            memcpy(c + o + 8,  st->mask, 4);
+            memcpy(c + o + 12, st->dns, 4);
+            memcpy(c + o + 16, st->gw, 4);
+        }
+    }
+    o += 0x18;
     send_to(ip_dst, port, n + o);
+}
+
+// ---------------------------------------------------------------------------
+// 0x0013 WITH A BODY: the controller's Network Config write (layout from
+// libDanteController.dylib's setters, measured against the controller's own
+// Apply on the FPGA Switchover):
+//   +0 u8 interfaces (1), +1 u8 record size (0x1c), +2 u8 field mask
+//   (1 ip, 2 netmask, 4 dns, 8 gateway), +3 u8 record offset counted from the
+//   opcode (content + off - 8), +4 u16 mask, +6 u16 flags; record: u16
+//   interface index (from 0), u16 flag values, ip, netmask, dns, gateway,
+//   u16 which flags are valid. Flags: 0x0002 static, 0x0020 DHCP, 0x0008
+//   link-local. The controller repeats the write every ~2 s until the 0x11
+//   answer reflects it. Applied at the next boot (netcfg.c).
+// ---------------------------------------------------------------------------
+
+static bool mask_ok(const uint8_t m[4])
+{
+    const uint32_t v = ((uint32_t)m[0] << 24) | ((uint32_t)m[1] << 16) | ((uint32_t)m[2] << 8) | m[3];
+    if (v == 0 || v == 0xffffffffu || (v & 0xff000000u) != 0xff000000u) return false;
+    return ((~v + 1) & ~v) == 0;              // contiguous ones, then zeros
+}
+
+static bool host_ok(const uint8_t a[4], const uint8_t m[4])
+{
+    if (a[0] == 0 || a[0] == 127 || a[0] >= 224) return false;
+    bool all0 = true, all1 = true;
+    for (int i = 0; i < 4; i++) {
+        if (a[i] & ~m[i]) all0 = false;
+        if ((a[i] | m[i]) != 0xff) all1 = false;
+    }
+    return !all0 && !all1;                    // not the network or broadcast address
+}
+
+static void handle_netinfo_write(const uint8_t *req, int len, const uint8_t src[4], uint16_t sport)
+{
+    const uint8_t *c = req + MCAST_HDR_LEN;
+    const uint32_t clen = (uint32_t)len - MCAST_HDR_LEN;
+    // Every refusal still answers with 0x11, so the controller sees the state.
+    if (clen < 8 || c[0] < 1 || c[3] < 8 || c[1] < 22 || (uint32_t)c[3] - 8 + 22 > clen) {
+        ESP_LOGW(TAG, "0x13 write: odd layout (%u bytes)", (unsigned)clen);
+        send_network_info(src, sport);
+        return;
+    }
+    const uint8_t fmask = c[2];
+    const uint8_t *r = c + (c[3] - 8);
+    const uint16_t idx  = (uint16_t)((r[0] << 8) | r[1]);
+    const uint16_t fval = (uint16_t)((r[2] << 8) | r[3]);
+    const uint16_t fvld = (uint16_t)((r[20] << 8) | r[21]);
+    if (idx != 0) {
+        ESP_LOGW(TAG, "0x13 write for interface %u; there is only 0", idx);
+        send_network_info(src, sport);
+        return;
+    }
+
+    netcfg_t want = *netcfg_stored();
+    const bool to_static  = (fvld & 0x0002) && (fval & 0x0002);
+    const bool to_dynamic = ((fvld & 0x0002) && !(fval & 0x0002)) ||
+                            ((fvld & 0x0020) && (fval & 0x0020)) ||
+                            ((fvld & 0x0008) && (fval & 0x0008));
+    if (to_static) {
+        // Fields the write leaves out keep their current value.
+        const netcfg_t *cur = want.is_static ? &want : NULL;
+        uint8_t lip[4], lmask[4], lgw[4];
+        our_ip(lip, lmask, lgw);
+        memcpy(want.ip,   (fmask & 0x01) ? r + 4  : (cur ? cur->ip   : lip),   4);
+        memcpy(want.mask, (fmask & 0x02) ? r + 8  : (cur ? cur->mask : lmask), 4);
+        memcpy(want.dns,  (fmask & 0x04) ? r + 12 : (cur ? cur->dns  : (const uint8_t[4]){0}), 4);
+        memcpy(want.gw,   (fmask & 0x08) ? r + 16 : (cur ? cur->gw   : lgw),   4);
+        want.is_static = true;
+        bool gw_ok = !(want.gw[0] | want.gw[1] | want.gw[2] | want.gw[3]);
+        if (!gw_ok) {
+            gw_ok = host_ok(want.gw, want.mask);
+            for (int i = 0; i < 4; i++)
+                if ((want.gw[i] & want.mask[i]) != (want.ip[i] & want.mask[i])) gw_ok = false;
+        }
+        if (!mask_ok(want.mask) || !host_ok(want.ip, want.mask) || !gw_ok) {
+            ESP_LOGW(TAG, "0x13 write refused: %u.%u.%u.%u mask %u.%u.%u.%u gw %u.%u.%u.%u",
+                     want.ip[0], want.ip[1], want.ip[2], want.ip[3],
+                     want.mask[0], want.mask[1], want.mask[2], want.mask[3],
+                     want.gw[0], want.gw[1], want.gw[2], want.gw[3]);
+            send_network_info(src, sport);
+            return;
+        }
+    } else if (to_dynamic) {
+        memset(&want, 0, sizeof(want));
+    } else {
+        // Switching DHCP or link-local OFF without asking for static: there
+        // is no mode without both here, so nothing to do.
+        ESP_LOGW(TAG, "0x13 write: flags %04x/%04x change nothing here", fval, fvld);
+        send_network_info(src, sport);
+        return;
+    }
+    netcfg_store(&want);
+    send_network_info(src, sport);
+}
+
+// 0x0090 with content u16 1: the controller's Reboot button (measured on the
+// FPGA Switchover: version 0x073d, content 00 01 00 00, sent once, unicast,
+// no answer expected). Other actions are logged, not obeyed.
+static void handle_sys_reset(const uint8_t *req, int len, const uint8_t src[4])
+{
+    const uint16_t action = len >= MCAST_HDR_LEN + 2 ? (uint16_t)((req[32] << 8) | req[33]) : 0;
+    if (action != 1) {
+        ESP_LOGW(TAG, "0x90 action %u from " IPSTR " ignored", action, src[0], src[1], src[2], src[3]);
+        return;
+    }
+    ESP_LOGW(TAG, "reboot requested by the controller (" IPSTR ")", src[0], src[1], src[2], src[3]);
+    restart_soon();
 }
 
 // ---------------------------------------------------------------------------
@@ -433,10 +580,16 @@ static void announce_and_restart(void)
         static const uint8_t op[8] = {0x07, 0x2a, 0x01, 0x06, 0, 0, 0, 0};
         send_to(GRP_DEVINFO, AOIP_PORT_INFO, put_hdr(s_buf, 0xFFFF, op));
     }
+    restart_soon();
+}
+
+static void restart_soon(void)
+{
     if (!s_restart_timer) {
         const esp_timer_create_args_t a = { .callback = restart_cb, .name = "rate_rst" };
         esp_timer_create(&a, &s_restart_timer);
     }
+    esp_timer_stop(s_restart_timer);
     esp_timer_start_once(s_restart_timer, 500000);   // let the replies get out
 }
 
@@ -529,7 +682,12 @@ static void info_rx(const uint8_t *req, int len, const struct sockaddr_in *from)
     switch (q) {
     case 0x60: case 0x61: send_device_info(src, sport);  break;
     case 0xc0: case 0xc1: send_product_info(src, sport); break;
-    case 0x13:            send_network_info(src, sport); break;
+    case 0x13:                                // with a body: the Network Config write
+        // DC's query carries 8 zero bytes; a write starts with its record count.
+        if (len > MCAST_HDR_LEN && req[MCAST_HDR_LEN] != 0) handle_netinfo_write(req, len, src, sport);
+        else                     send_network_info(src, sport);
+        break;
+    case 0x90:            handle_sys_reset(req, len, src); break;
     case 0x21:            send_clock_stats(req);         break;
     case 0x81:
         // With content it is a SET (u32 1, u32 rate); without, a query.

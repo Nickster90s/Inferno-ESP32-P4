@@ -11,6 +11,7 @@
 // so the output is muted for the whole update; it ends in a restart anyway.
 
 #include "web.h"
+#include "netcfg.h"
 #include "app_config.h"
 #include "jitterbuf.h"
 #include "media_clock.h"
@@ -122,6 +123,7 @@ static esp_err_t status_get(httpd_req_t *req)
     jstr(name, sizeof(name), aoip_mdns_hostname());
     int o = snprintf(buf, 3072,
         "{\"name\":\"%s\",\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"" IPSTR "\","
+        "\"ip_static\":%d,\"ip_pending\":%d,"
         "\"product\":\"" FW_PRODUCT "\",\"family\":\"" FW_FAMILY "\",\"products\":" FW_PRODUCTS ",\"version\":\"%s\",\"build\":\"%s %.5s · %s\",\"idf\":\"%s\","
         "\"slot\":\"%s\",\"previous\":\"%s\",\"update_url\":\"%s\",\"updating\":%d,"
         "\"uptime_s\":%llu,\"rate\":%u,\"latency_us\":%u,\"latency_set_us\":%u,"
@@ -129,6 +131,7 @@ static esp_err_t status_get(httpd_req_t *req)
         "\"ptp_locked\":%d,\"ptp_offset_ns\":%lld,\"ptp_lock_losses\":%u,"
         "\"flows\":%u,\"late\":%u,\"underrun_frames\":%u,\"channels\":[",
         name, m[0], m[1], m[2], m[3], m[4], m[5], IP2STR(&ip.ip),
+        (int)netcfg_live()->is_static, (int)netcfg_pending(),
         app->version, app->date, app->time, sha, app->idf_ver,
         run ? run->label : "?", s_other_version, AP_UPDATE_URL, (int)s_updating,
         (unsigned long long)(esp_timer_get_time() / 1000000), (unsigned)rate_hz(),

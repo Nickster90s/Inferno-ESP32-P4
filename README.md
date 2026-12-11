@@ -980,6 +980,18 @@ from USB16 at 1 ms: nothing audible; the counters rose by 31 late packets
 and 96 underrun frames over the six changes (about 1 ms in total; not yet
 split between the stalls and the flow being replaced).
 
+## Device name, rename and IP address (1.2.3, 1.2.4)
+
+- Default name `N-Series-DAC8-xxxxxx` (the MAC's last three bytes). Only
+  letters, digits and `-`: Dante Controller's Rename Device field stays
+  empty for any other character (the old `N-Series_DAC8`). Renaming from the
+  controller (ARC 0x1001) is kept in NVS.
+- Network Config in Dante Controller: static address or DHCP / link-local,
+  stored in NVS (`netcfg.c`) and applied at the next boot; the controller's
+  Reboot button restarts the board. Tested 2026-12-11 (static, then back to
+  dynamic). Console `N` returns to DHCP / link-local if a static address
+  made the board unreachable. Details in the USB16 notebook.
+
 ## Lessons carried across
 
 - 64-bit sample indices everywhere; the FPGA's 32-bit ring pointer wrapped

@@ -20,6 +20,7 @@ idf_component_register(
         "aoip_mdns.c"
         "subscriber.c"
         "substore.c"
+        "netcfg.c"
         "telem.c"
         "console.c"
         "web.c"
