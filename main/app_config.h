@@ -350,7 +350,9 @@
 
 #define AP_MANUFACTURER     "bench"
 #define AP_MODEL_NAME       "ESP32P4-AOIP-RX-8"
-#define AP_DEFAULT_NAME     "N-Series_DAC8"
+// Letters, digits and "-" only: Dante Controller's Rename Device field
+// (DeviceNameDocument) refuses any other character and then stays EMPTY.
+#define AP_DEFAULT_NAME     "N-Series-DAC8"
 
 // ---------------------------------------------------------------------------
 // Task layout

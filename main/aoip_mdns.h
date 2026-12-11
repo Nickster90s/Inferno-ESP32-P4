@@ -14,6 +14,7 @@
 esp_err_t aoip_mdns_start(void);
 const char *aoip_mdns_hostname(void);   // the device name (not the mDNS host)
 const char *aoip_mdns_host(void);       // the mDNS host name: n-series-<board>-xxxxxx
-esp_err_t aoip_mdns_set_name(const char *name);
+esp_err_t aoip_mdns_set_name(const char *name);   // kept in NVS
+const char *aoip_mdns_factory_name(void);        // AP_DEFAULT_NAME-xxxxxx
 
 #endif // AOIP_MDNS_H

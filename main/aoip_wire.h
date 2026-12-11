@@ -124,6 +124,7 @@ static inline uint64_t aoip_ts_to_samples(uint32_t seconds, uint32_t subsec, uin
 
 // ARC opcodes (inferno protocol/proto_arc.rs)
 #define ARC_OP_CHANNEL_COUNTS       0x1000
+#define ARC_OP_SET_DEVICE_NAME      0x1001   // content: the new name, NUL-terminated
 #define ARC_OP_GET_DEVICE_NAME      0x1002
 #define ARC_OP_GET_DEVICE_NAMES     0x1003
 #define ARC_OP_GET_TX_CHANNELS      0x2000

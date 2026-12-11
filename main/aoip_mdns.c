@@ -4,12 +4,21 @@
 #include "eth_ts.h"
 #include "aoip_info.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "esp_log.h"
 #include <stdio.h>
 #include <string.h>
 
 static const char *TAG = "aoip_mdns";
+// THE DEVICE NAME: what Dante Controller shows and what every patch to us
+// refers to. Default AP_DEFAULT_NAME-xxxxxx (the MAC's last three bytes, as in
+// the mDNS host), so two boards never share it; a name set from the
+// controller or the console is kept in NVS ("dev"/"name") -- a rare write.
 static char s_name[32] = AP_DEFAULT_NAME;
+static char s_factory[32] = AP_DEFAULT_NAME;
+#define NAME_NVS_NS  "dev"
+#define NAME_NVS_KEY "name"
+const char *aoip_mdns_factory_name(void) { return s_factory; }
 // The mDNS HOST name is fixed per board and the same in the AoIP and the AVB
 // firmware (n-series-dac8-xxxxxx.local, the MAC's last three bytes), so a
 // page address survives a rename and a switch between them (2026-12-05).
@@ -70,13 +79,16 @@ static esp_err_t publish(void)
         { "model",       "_00000000000000ff" },
     };
 
-    ESP_ERROR_CHECK(mdns_service_add(s_name, MDNS_SVC_ARC, MDNS_PROTO,
-                                     AOIP_PORT_ARC, arc_txt,
-                                     sizeof(arc_txt) / sizeof(arc_txt[0])));
+    // ARC and CMC LAST: the mDNS component announces services newest first,
+    // in one packet of at most 32 answers (USB16, where 16 channel records
+    // pushed them out and a rename went unseen until Controller searched).
+    mdns_service_add(s_name, "_http", "_tcp", 80, NULL, 0);   // the web page
     ESP_ERROR_CHECK(mdns_service_add(s_name, MDNS_SVC_CMC, MDNS_PROTO,
                                      AOIP_PORT_CMC, cmc_txt,
                                      sizeof(cmc_txt) / sizeof(cmc_txt[0])));
-    mdns_service_add(s_name, "_http", "_tcp", 80, NULL, 0);   // the web page
+    ESP_ERROR_CHECK(mdns_service_add(s_name, MDNS_SVC_ARC, MDNS_PROTO,
+                                     AOIP_PORT_ARC, arc_txt,
+                                     sizeof(arc_txt) / sizeof(arc_txt[0])));
     ESP_LOGI(TAG, "advertised %s: arc:%d cmc:%d", s_name,
              AOIP_PORT_ARC, AOIP_PORT_CMC);
     return ESP_OK;
@@ -88,6 +100,17 @@ esp_err_t aoip_mdns_start(void)
     build_hexid();
     const uint8_t *m = eth_ts_mac();
     snprintf(s_host, sizeof(s_host), "n-series-dac8-%02x%02x%02x", m[3], m[4], m[5]);
+    snprintf(s_factory, sizeof(s_factory), "%s-%02x%02x%02x", AP_DEFAULT_NAME, m[3], m[4], m[5]);
+    strcpy(s_name, s_factory);
+    {
+        nvs_handle_t h; size_t n = sizeof(s_name);
+        if (nvs_open(NAME_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            char v[32];
+            if (nvs_get_str(h, NAME_NVS_KEY, v, &n) == ESP_OK && v[0]) strcpy(s_name, v);
+            nvs_close(h);
+        }
+        ESP_LOGI(TAG, "device name %s (factory %s)", s_name, s_factory);
+    }
     ESP_ERROR_CHECK(mdns_hostname_set(s_host));
     ESP_ERROR_CHECK(mdns_instance_name_set(s_name));
     return publish();
@@ -98,6 +121,14 @@ esp_err_t aoip_mdns_set_name(const char *name)
     if (!name || !*name) return ESP_ERR_INVALID_ARG;
     strncpy(s_name, name, sizeof(s_name) - 1);
     s_name[sizeof(s_name) - 1] = 0;
+    nvs_handle_t h;
+    if (nvs_open(NAME_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (strcmp(s_name, s_factory) == 0) nvs_erase_key(h, NAME_NVS_KEY);   // back to the default
+        else nvs_set_str(h, NAME_NVS_KEY, s_name);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGW(TAG, "device name -> %s", s_name);
     mdns_service_remove_all();
     mdns_instance_name_set(s_name);
     return publish();

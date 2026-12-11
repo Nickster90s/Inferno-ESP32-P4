@@ -168,6 +168,23 @@ static void log_first(uint16_t op, const struct sockaddr_in *from,
 
 // ---------------------------------------------------------------------------
 
+// A rename from the controller, applied after the reply has gone out: the
+// mDNS re-publish takes a while and the NVS write stalls the flash.
+static char s_new_name[32];
+
+// The rule Dante Controller's Rename Device field enforces (DeviceNameDocument
+// and its pattern): 1-31 of [A-Za-z0-9-], not starting or ending with '-'.
+static bool name_ok(const char *s, uint32_t n)
+{
+    if (n == 0 || n > 31 || s[0] == '-' || s[n - 1] == '-') return false;
+    for (uint32_t i = 0; i < n; i++) {
+        const char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
 static uint32_t handle(const uint8_t *req, uint32_t len, uint8_t *buf, uint16_t *code_out)
 {
     uint16_t opcode = aoip_req_opcode1(req);
@@ -200,6 +217,18 @@ static uint32_t handle(const uint8_t *req, uint32_t len, uint8_t *buf, uint16_t 
         break;
     }
 
+    case ARC_OP_SET_DEVICE_NAME: {
+        // Captured from Dante Controller's Rename Device (2026-12-11, USB16):
+        // 2809 001b seq 1001 0000 "N-Series-USB16-2" 00. Answered OK, no content.
+        const uint32_t n = strnlen((const char *)content, clen);
+        if (n < clen && name_ok((const char *)content, n)) {
+            memcpy(s_new_name, content, n + 1);
+        } else {
+            code = 0x0021;                       // bad argument -- assumed, not seen
+        }
+        break;
+    }
+
     case ARC_OP_GET_DEVICE_NAME:
         aoip_msg_str(&m, aoip_mdns_hostname());
         break;
@@ -218,7 +247,9 @@ static uint32_t handle(const uint8_t *req, uint32_t len, uint8_t *buf, uint16_t 
         uint32_t nl = strnlen(name, 31);
         aoip_msg_bytes(&m, name, nl); aoip_msg_zeros(&m, 32 - nl);
         uint16_t factory = (uint16_t)m.len;
-        aoip_msg_bytes(&m, name, nl); aoip_msg_zeros(&m, 32 - nl);
+        const char *fn = aoip_mdns_factory_name();
+        const uint32_t fl = strnlen(fn, 31);
+        aoip_msg_bytes(&m, fn, fl); aoip_msg_zeros(&m, 32 - fl);
         uint16_t board    = aoip_msg_str(&m, "N-Series AoIP");
         uint16_t revision = aoip_msg_str(&m, ":705");
 
@@ -447,6 +478,13 @@ static uint32_t handle(const uint8_t *req, uint32_t len, uint8_t *buf, uint16_t 
         code = 0x30;
         break;
 
+    // 0x3320: 0x31, as two PRODIGY cards answer (FPGA Switchover). With 0x22
+    // DC re-asks 0x1100 / 0x3320 every few seconds and never finishes its
+    // refresh of the device.
+    case 0x3320:
+        code = 0x31;
+        break;
+
     case 0x2032:
         aoip_msg_u16(&m, 0);                     // A16R and AM2 both answer this
         break;
@@ -503,6 +541,10 @@ static void arc_task(void *arg)
         uint32_t rlen = handle(rx, (uint32_t)n, tx, &code);
         log_first(aoip_req_opcode1(rx), &from, rx, n, code);
         sendto(s, tx, rlen, 0, (struct sockaddr *)&from, flen);
+        if (s_new_name[0]) {
+            if (strcmp(s_new_name, aoip_mdns_hostname()) != 0) aoip_mdns_set_name(s_new_name);
+            s_new_name[0] = 0;
+        }
     }
 }
 
